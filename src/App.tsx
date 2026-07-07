@@ -32,10 +32,12 @@ import { DEFAULT_TRANSFORM, isDefaultTransform, type VideoTransform } from './vi
 import { makeOverlay, overlayAt, type TextOverlay } from './video/overlay'
 import { DEFAULT_COLOR, isDefaultColor, type ColorAdjust } from './video/color'
 import { timeStretch } from './audio/timestretch'
+import { LoudnessMatch } from './components/LoudnessMatch'
 
 const MAX_HISTORY = 30
 
 export default function App() {
+  const [mode, setMode] = useState<'editor' | 'loudness'>('editor')
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [fileName, setFileName] = useState('')
   const [videoFiles, setVideoFiles] = useState<File[]>([])
@@ -383,7 +385,23 @@ export default function App() {
 
   return (
     <div className="app">
-      {clips ? (
+      <div className="mode-tabs">
+        <button
+          className={`mode-tab${mode === 'editor' ? ' mode-tab-active' : ''}`}
+          onClick={() => setMode('editor')}
+        >
+          편집기
+        </button>
+        <button
+          className={`mode-tab${mode === 'loudness' ? ' mode-tab-active' : ''}`}
+          onClick={() => setMode('loudness')}
+        >
+          볼륨 맞추기
+        </button>
+      </div>
+      {mode === 'loudness' ? (
+        <LoudnessMatch />
+      ) : clips ? (
         <>
           <Toolbar
             fileName={fileName}
