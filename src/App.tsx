@@ -31,6 +31,7 @@ import { extractThumbnail } from './video/thumbnails'
 import { DEFAULT_TRANSFORM, isDefaultTransform, type VideoTransform } from './video/transform'
 import { makeOverlay, overlayAt, type TextOverlay } from './video/overlay'
 import { DEFAULT_COLOR, isDefaultColor, type ColorAdjust } from './video/color'
+import { timeStretch } from './audio/timestretch'
 
 const MAX_HISTORY = 30
 
@@ -43,6 +44,7 @@ export default function App() {
   const [overlays, setOverlays] = useState<TextOverlay[]>([])
   const [color, setColor] = useState<ColorAdjust>(DEFAULT_COLOR)
   const [crossfade, setCrossfade] = useState(false)
+  const [speed, setSpeed] = useState(1)
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -94,6 +96,7 @@ export default function App() {
         setOverlays([])
         setColor(DEFAULT_COLOR)
         setCrossfade(false)
+        setSpeed(1)
         setFileName(file.name)
         setLoadCount((n) => n + 1)
         setSelection(null)
@@ -247,7 +250,8 @@ export default function App() {
       try {
         // UI가 "인코딩 중" 상태를 그릴 시간을 준다 (인코딩은 메인 스레드에서 동기 실행)
         await new Promise((r) => setTimeout(r, 30))
-        const merged = flatten(withBgm(clips))
+        const merged0 = flatten(withBgm(clips))
+        const merged = speed === 1 ? merged0 : timeStretch(merged0, speed)
         const blob = format === 'wav' ? encodeWav(merged) : encodeMp3(merged, kbps)
         const base = fileName.replace(/\.[^.]+$/, '') || 'audio'
         const a = document.createElement('a')
@@ -261,7 +265,7 @@ export default function App() {
         setExporting(false)
       }
     },
-    [clips, fileName, withBgm],
+    [clips, fileName, withBgm, speed],
   )
 
   const doExportVideo = useCallback(async () => {
@@ -276,15 +280,16 @@ export default function App() {
       // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
       const videoDuration = totalDuration(clips)
       const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
-      // 영상을 자르거나 재배치하지 않았고 회전/크롭/자막/색보정/크로스페이드도 없다면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 재인코딩.
+      // 영상을 자르거나 재배치하지 않았고 회전/크롭/자막/색보정/크로스페이드/배속도 없다면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 재인코딩.
       const blob =
         isUntouchedVideo(clips) &&
         isDefaultTransform(transform) &&
         overlays.length === 0 &&
         isDefaultColor(color) &&
-        !crossfade
+        !crossfade &&
+        speed === 1
           ? await muxAudioIntoVideo(videoFiles[0], merged)
-          : await reencodeVideoWithClips(videoFiles, clips, merged, transform, overlays, color, crossfade)
+          : await reencodeVideoWithClips(videoFiles, clips, merged, transform, overlays, color, crossfade, speed)
       const base = fileName.replace(/\.[^.]+$/, '') || 'video'
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -296,7 +301,7 @@ export default function App() {
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFiles, fileName, withBgm, transform, overlays, color, crossfade])
+  }, [clips, videoFiles, fileName, withBgm, transform, overlays, color, crossfade, speed])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -434,6 +439,8 @@ export default function App() {
             onColorChange={setColor}
             crossfade={crossfade}
             onCrossfadeChange={setCrossfade}
+            speed={speed}
+            onSpeedChange={setSpeed}
           />
           {error && <div className="error-bar">{error}</div>}
           {videoFiles[0] && (

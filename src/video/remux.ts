@@ -15,6 +15,7 @@ import {
 } from 'mediabunny'
 import type { Clip } from '../audio/timeline'
 import { trim } from '../audio/edit'
+import { timeStretch } from '../audio/timestretch'
 import { type VideoTransform, targetDimensions } from './transform'
 import { type TextOverlay, overlayAt, drawOverlayText } from './overlay'
 import { type ColorAdjust, isDefaultColor, toCssFilter } from './color'
@@ -120,6 +121,7 @@ export async function reencodeVideoWithClips(
   overlays?: TextOverlay[],
   color?: ColorAdjust,
   crossfade?: boolean,
+  speed = 1,
 ): Promise<Blob> {
   if (clips.some((c) => !c.videoRange)) {
     throw new Error(
@@ -190,9 +192,11 @@ export async function reencodeVideoWithClips(
   /** sample을(회전/크롭 전 원본 좌표로) outTime에 배치할 출력용 VideoSample을 만든다.
    *  blendWith가 있으면 alpha 비율로 겹쳐 그린 크로스페이드 프레임을 만든다. */
   const buildOutputSample = (sample: VideoSample, outTime: number, blendWith?: VideoSample | null, alpha = 0): VideoSample => {
+    const timestamp = outTime / speed
+    const duration = sample.duration / speed
     if (!blendWith) {
       const frame = sample.toVideoFrame()
-      return new VideoSample(frame, { timestamp: outTime, duration: sample.duration })
+      return new VideoSample(frame, { timestamp, duration })
     }
     const canvas = new OffscreenCanvas(sample.displayWidth, sample.displayHeight)
     const ctx = canvas.getContext('2d')!
@@ -200,7 +204,7 @@ export async function reencodeVideoWithClips(
     ctx.globalAlpha = alpha
     blendWith.draw(ctx, 0, 0, sample.displayWidth, sample.displayHeight)
     ctx.globalAlpha = 1
-    return new VideoSample(canvas, { timestamp: outTime, duration: sample.duration })
+    return new VideoSample(canvas, { timestamp, duration })
   }
 
   // 크로스페이드로 겹쳐지는 시간만큼 이후 클립들의 출력 위치가 앞당겨진다(누적).
@@ -237,7 +241,9 @@ export async function reencodeVideoWithClips(
   }
 
   // 크로스페이드로 영상 길이가 줄어든 만큼 오디오도 맞춰 자른다(영상 트랙보다 오디오가 길게 남지 않도록).
-  const audioToAdd = shift > 0 ? trim(audio, 0, Math.max(0, audio.duration - shift)) : audio
+  const trimmed = shift > 0 ? trim(audio, 0, Math.max(0, audio.duration - shift)) : audio
+  // 배속은 영상 프레임 타이밍과 마찬가지로 오디오도 피치를 유지한 채 같은 비율로 늘리거나 줄인다.
+  const audioToAdd = speed === 1 ? trimmed : timeStretch(trimmed, speed)
   await audioSource.add(audioToAdd)
   await output.finalize()
 

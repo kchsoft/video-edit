@@ -43,6 +43,8 @@ interface Props {
   onColorChange: (color: ColorAdjust) => void
   crossfade: boolean
   onCrossfadeChange: (value: boolean) => void
+  speed: number
+  onSpeedChange: (speed: number) => void
 }
 
 function formatTime(seconds: number): string {
@@ -139,6 +141,24 @@ export function Toolbar(props: Props) {
           title={props.hasSelection ? '선택 구간에 볼륨 적용' : '전체에 볼륨 적용'}
         >
           적용{props.hasSelection ? ' (선택)' : ' (전체)'}
+        </button>
+      </div>
+
+      <div className="toolbar-group">
+        <label className="gain-label" title="재생 속도(배속). 피치는 유지된다.">
+          배속
+          <input
+            type="range"
+            min={0.5}
+            max={2}
+            step={0.1}
+            value={props.speed}
+            onChange={(e) => props.onSpeedChange(Number(e.target.value))}
+          />
+          <span className="gain-value">{props.speed.toFixed(1)}x</span>
+        </label>
+        <button className="btn" disabled={props.speed === 1} onClick={() => props.onSpeedChange(1)} title="배속 초기화">
+          초기화
         </button>
       </div>
 
