@@ -7,10 +7,11 @@ interface Props {
   cursor: number
   playing: boolean
   transform: VideoTransform
+  overlayText?: string | null
 }
 
 /** 비디오 프리뷰. 소리는 항상 WebAudio 재생 엔진(Player)이 담당하므로 muted로 화면만 동기화한다. */
-export function VideoPreview({ file, cursor, playing, transform }: Props) {
+export function VideoPreview({ file, cursor, playing, transform, overlayText }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const [url, setUrl] = useState('')
@@ -73,6 +74,7 @@ export function VideoPreview({ file, cursor, playing, transform }: Props) {
             transform: `translate(-50%, -50%) rotate(${transform.rotation}deg)`,
           }}
         />
+        {overlayText && <div className="video-overlay-text">{overlayText}</div>}
       </div>
     </div>
   )

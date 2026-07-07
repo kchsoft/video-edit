@@ -185,6 +185,39 @@ body {
   color: #1c2024;
 }
 
+.overlay-input {
+  border: 1px solid #d0d5da;
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: inherit;
+  color: #1c2024;
+  width: 140px;
+}
+
+.overlay-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #eef3ff;
+  border: 1px solid #c5d1ee;
+  border-radius: 999px;
+  padding: 3px 6px 3px 10px;
+  font-size: 12px;
+  color: #2952cc;
+  max-width: 160px;
+}
+
+.overlay-chip-remove {
+  border: none;
+  background: none;
+  color: #2952cc;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px;
+  line-height: 1;
+}
+
 /* ── 비디오 프리뷰 ──────────────────── */
 
 /* 바깥 스테이지: 고정 높이로 자리를 잡고 그 안에서 목표 비율 박스를 가운데 정렬한다. */
@@ -203,6 +236,23 @@ body {
   background: #000;
   border-radius: 10px;
   overflow: hidden;
+}
+
+.video-overlay-text {
+  position: absolute;
+  left: 50%;
+  bottom: 8%;
+  transform: translateX(-50%);
+  color: #fff;
+  font-weight: 700;
+  font-size: clamp(14px, 4vw, 28px);
+  text-shadow:
+    -1px -1px 2px #000,
+    1px -1px 2px #000,
+    -1px 1px 2px #000,
+    1px 1px 2px #000;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .video-preview-frame video {

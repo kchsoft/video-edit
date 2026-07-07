@@ -29,6 +29,7 @@ import { Waveform, type Selection } from './components/Waveform'
 import { hasSameSpec, hasVideoTrack, isUntouchedVideo, muxAudioIntoVideo, reencodeVideoWithClips } from './video/remux'
 import { extractThumbnail } from './video/thumbnails'
 import { DEFAULT_TRANSFORM, isDefaultTransform, type VideoTransform } from './video/transform'
+import { makeOverlay, overlayAt, type TextOverlay } from './video/overlay'
 
 const MAX_HISTORY = 30
 
@@ -38,6 +39,7 @@ export default function App() {
   const [videoFiles, setVideoFiles] = useState<File[]>([])
   const [thumbnails, setThumbnails] = useState<Map<number, ImageBitmap>>(new Map())
   const [transform, setTransform] = useState<VideoTransform>(DEFAULT_TRANSFORM)
+  const [overlays, setOverlays] = useState<TextOverlay[]>([])
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -86,6 +88,7 @@ export default function App() {
         setVideoFiles(isVideo ? [file] : [])
         setBgm(null)
         setTransform(DEFAULT_TRANSFORM)
+        setOverlays([])
         setFileName(file.name)
         setLoadCount((n) => n + 1)
         setSelection(null)
@@ -151,6 +154,21 @@ export default function App() {
   }, [])
 
   const removeBgm = useCallback(() => setBgm(null), [])
+
+  /** 현재 선택 구간(없으면 커서에서 2초)에 텍스트 오버레이를 추가한다. */
+  const addOverlay = useCallback(
+    (text: string) => {
+      if (!text.trim()) return
+      const start = selection ? selection.start : cursor
+      const end = selection ? selection.end : cursor + 2
+      setOverlays((prev) => [...prev, makeOverlay(text.trim(), start, end)])
+    },
+    [selection, cursor],
+  )
+
+  const removeOverlay = useCallback((id: number) => {
+    setOverlays((prev) => prev.filter((o) => o.id !== id))
+  }, [])
 
   /** 편집 연산을 적용하고 undo 히스토리에 기록한다. */
   const applyEdit = useCallback(
@@ -253,11 +271,11 @@ export default function App() {
       // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
       const videoDuration = totalDuration(clips)
       const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
-      // 영상을 자르거나 재배치하지 않았고 회전/크롭도 없다면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 재인코딩.
+      // 영상을 자르거나 재배치하지 않았고 회전/크롭/자막도 없다면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 재인코딩.
       const blob =
-        isUntouchedVideo(clips) && isDefaultTransform(transform)
+        isUntouchedVideo(clips) && isDefaultTransform(transform) && overlays.length === 0
           ? await muxAudioIntoVideo(videoFiles[0], merged)
-          : await reencodeVideoWithClips(videoFiles, clips, merged, transform)
+          : await reencodeVideoWithClips(videoFiles, clips, merged, transform, overlays)
       const base = fileName.replace(/\.[^.]+$/, '') || 'video'
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -269,7 +287,7 @@ export default function App() {
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFiles, fileName, withBgm, transform])
+  }, [clips, videoFiles, fileName, withBgm, transform, overlays])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -400,10 +418,19 @@ export default function App() {
               setTransform((t) => ({ ...t, rotation: ((t.rotation + 90) % 360) as VideoTransform['rotation'] }))
             }
             onCropChange={(crop) => setTransform((t) => ({ ...t, crop }))}
+            overlays={overlays}
+            onAddOverlay={addOverlay}
+            onRemoveOverlay={removeOverlay}
           />
           {error && <div className="error-bar">{error}</div>}
           {videoFiles[0] && (
-            <VideoPreview file={videoFiles[0]} cursor={cursor} playing={playing} transform={transform} />
+            <VideoPreview
+              file={videoFiles[0]}
+              cursor={cursor}
+              playing={playing}
+              transform={transform}
+              overlayText={overlayAt(overlays, cursor)?.text}
+            />
           )}
           <Waveform
             clips={clips}

@@ -15,6 +15,7 @@ import {
 } from 'mediabunny'
 import type { Clip } from '../audio/timeline'
 import { type VideoTransform, targetDimensions } from './transform'
+import { type TextOverlay, overlayAt, drawOverlayText } from './overlay'
 
 /** 동영상 파일이 (디코딩 가능한) 비디오 트랙을 갖고 있는지 확인한다. */
 export async function hasVideoTrack(file: File): Promise<boolean> {
@@ -112,6 +113,7 @@ export async function reencodeVideoWithClips(
   clips: Clip[],
   audio: AudioBuffer,
   transform?: VideoTransform,
+  overlays?: TextOverlay[],
 ): Promise<Blob> {
   if (clips.some((c) => !c.videoRange)) {
     throw new Error(
@@ -133,12 +135,30 @@ export async function reencodeVideoWithClips(
   const sinks = tracks.map((track) => new VideoSampleSink(track))
 
   const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+  const hasOverlays = !!overlays && overlays.length > 0
   let encodingTransform: import('mediabunny').VideoTransformOptions | undefined
-  if (transform) {
+  if (transform || hasOverlays) {
     const srcWidth = await tracks[0].getDisplayWidth()
     const srcHeight = await tracks[0].getDisplayHeight()
-    const { width, height } = targetDimensions(srcWidth, srcHeight, transform)
-    encodingTransform = { width, height, fit: 'cover', rotate: transform.rotation }
+    const { width, height } = targetDimensions(srcWidth, srcHeight, transform ?? { rotation: 0, crop: 'none' })
+    encodingTransform = {
+      width,
+      height,
+      fit: 'cover',
+      rotate: transform?.rotation ?? 0,
+      force: hasOverlays,
+      process: hasOverlays
+        ? (sample) => {
+            const overlay = overlayAt(overlays!, sample.timestamp)
+            if (!overlay) return sample
+            const canvas = new OffscreenCanvas(sample.displayWidth, sample.displayHeight)
+            const ctx = canvas.getContext('2d')!
+            sample.draw(ctx, 0, 0, sample.displayWidth, sample.displayHeight)
+            drawOverlayText(ctx, overlay.text, sample.displayWidth, sample.displayHeight)
+            return new VideoSample(canvas, { timestamp: sample.timestamp, duration: sample.duration })
+          }
+        : undefined,
+    }
   }
   const videoSource = new VideoSampleSource({ codec: 'avc', bitrate: QUALITY_HIGH, transform: encodingTransform })
   output.addVideoTrack(videoSource)

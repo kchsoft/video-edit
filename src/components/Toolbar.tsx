@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { DropZone } from './DropZone'
 import type { CropPreset, VideoTransform } from '../video/transform'
+import type { TextOverlay } from '../video/overlay'
 
 interface Props {
   fileName: string
@@ -34,12 +35,22 @@ interface Props {
   transform: VideoTransform
   onRotate: () => void
   onCropChange: (crop: CropPreset) => void
+  overlays: TextOverlay[]
+  onAddOverlay: (text: string) => void
+  onRemoveOverlay: (id: number) => void
+}
+
+function formatTime(seconds: number): string {
+  const m = Math.floor(seconds / 60)
+  const s = seconds - m * 60
+  return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}`
 }
 
 export function Toolbar(props: Props) {
   const [gainDb, setGainDb] = useState(0)
   const [kbps, setKbps] = useState(192)
   const [bgmGainDb, setBgmGainDb] = useState(0)
+  const [overlayText, setOverlayText] = useState('')
 
   return (
     <div className="toolbar">
@@ -176,6 +187,38 @@ export function Toolbar(props: Props) {
             <option value="9:16">9:16 세로</option>
             <option value="16:9">16:9 가로</option>
           </select>
+        </div>
+      )}
+
+      {props.hasVideo && (
+        <div className="toolbar-group">
+          <input
+            className="overlay-input"
+            type="text"
+            placeholder="자막 텍스트"
+            value={overlayText}
+            onChange={(e) => setOverlayText(e.target.value)}
+            title="선택 구간(없으면 커서~+2초)에 표시할 텍스트"
+          />
+          <button
+            className="btn"
+            disabled={!overlayText.trim()}
+            onClick={() => {
+              props.onAddOverlay(overlayText)
+              setOverlayText('')
+            }}
+            title="자막 추가"
+          >
+            자막 추가
+          </button>
+          {props.overlays.map((o) => (
+            <span key={o.id} className="overlay-chip" title={`${formatTime(o.start)} ~ ${formatTime(o.end)}`}>
+              {o.text}
+              <button className="overlay-chip-remove" onClick={() => props.onRemoveOverlay(o.id)} title="이 자막 삭제">
+                ✕
+              </button>
+            </span>
+          ))}
         </div>
       )}
 
