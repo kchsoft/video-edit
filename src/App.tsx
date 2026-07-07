@@ -26,14 +26,14 @@ import { Toolbar } from './components/Toolbar'
 import { TransportBar } from './components/TransportBar'
 import { VideoPreview } from './components/VideoPreview'
 import { Waveform, type Selection } from './components/Waveform'
-import { hasVideoTrack, isUntouchedVideo, muxAudioIntoVideo, reencodeVideoWithClips } from './video/remux'
+import { hasSameSpec, hasVideoTrack, isUntouchedVideo, muxAudioIntoVideo, reencodeVideoWithClips } from './video/remux'
 
 const MAX_HISTORY = 30
 
 export default function App() {
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [fileName, setFileName] = useState('')
-  const [videoFile, setVideoFile] = useState<File | null>(null)
+  const [videoFiles, setVideoFiles] = useState<File[]>([])
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -78,8 +78,8 @@ export default function App() {
       try {
         const decoded = await decodeFile(file)
         const isVideo = await hasVideoTrack(file)
-        setClips([makeClip(decoded, 0, isVideo ? { start: 0, end: decoded.duration } : undefined)])
-        setVideoFile(isVideo ? file : null)
+        setClips([makeClip(decoded, 0, isVideo ? { start: 0, end: decoded.duration, fileIndex: 0 } : undefined)])
+        setVideoFiles(isVideo ? [file] : [])
         setBgm(null)
         setFileName(file.name)
         setLoadCount((n) => n + 1)
@@ -96,27 +96,38 @@ export default function App() {
     [stopPlayback],
   )
 
-  /** 현재 작업을 유지한 채 새 음원을 타임라인 끝에 클립으로 추가한다. */
+  /** 현재 작업을 유지한 채 새 음원(또는 같은 규격의 동영상)을 타임라인 끝에 클립으로 추가한다. */
   const addFile = useCallback(
     async (file: File) => {
       if (!clips) return openFile(file)
       stopPlayback()
       setError('')
       try {
+        const isVideo = await hasVideoTrack(file)
+        if (videoFiles.length > 0 && isVideo) {
+          const sameSpec = await hasSameSpec(videoFiles[0], file)
+          if (!sameSpec) {
+            setError('추가하려는 영상의 해상도/코덱이 기존 영상과 달라 이어붙일 수 없습니다.')
+            return
+          }
+        }
         const decoded = await decodeFile(file)
         const at = totalDuration(clips)
+        const fileIndex = videoFiles.length > 0 && isVideo ? videoFiles.length : -1
+        const videoRange = fileIndex >= 0 ? { start: 0, end: decoded.duration, fileIndex } : undefined
         // applyEdit은 클로저의 clips를 쓰므로 히스토리 기록을 직접 처리
         historyRef.current.push(clips)
         if (historyRef.current.length > MAX_HISTORY) historyRef.current.shift()
         futureRef.current = []
         setHistorySize(historyRef.current.length)
         setFutureSize(0)
-        setClips([...clips, makeClip(decoded, at)])
+        setClips([...clips, makeClip(decoded, at, videoRange)])
+        if (fileIndex >= 0) setVideoFiles((files) => [...files, file])
       } catch {
         setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오/동영상 포맷(MP3, WAV, MP4, MOV, WEBM 등)인지 확인해 주세요.`)
       }
     },
-    [clips, openFile, stopPlayback],
+    [clips, videoFiles, openFile, stopPlayback],
   )
 
   /** 배경음악을 보조 트랙으로 불러온다(기존 프로젝트 오디오와 독립적으로 볼륨 조절 후 믹싱). */
@@ -226,7 +237,7 @@ export default function App() {
   )
 
   const doExportVideo = useCallback(async () => {
-    if (!clips || clips.length === 0 || !videoFile) {
+    if (!clips || clips.length === 0 || videoFiles.length === 0) {
       setError('내보낼 동영상이 없습니다.')
       return
     }
@@ -239,8 +250,8 @@ export default function App() {
       const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
       // 영상을 자르거나 재배치하지 않았다면 재인코딩 없이 원본 화질 그대로 mux, 편집했다면 프레임 정밀 재인코딩.
       const blob = isUntouchedVideo(clips)
-        ? await muxAudioIntoVideo(videoFile, merged)
-        : await reencodeVideoWithClips(videoFile, clips, merged)
+        ? await muxAudioIntoVideo(videoFiles[0], merged)
+        : await reencodeVideoWithClips(videoFiles, clips, merged)
       const base = fileName.replace(/\.[^.]+$/, '') || 'video'
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -252,7 +263,7 @@ export default function App() {
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFile, fileName, withBgm])
+  }, [clips, videoFiles, fileName, withBgm])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -350,7 +361,7 @@ export default function App() {
             onUndo={undo}
             onRedo={redo}
             onExport={doExport}
-            hasVideo={!!videoFile}
+            hasVideo={videoFiles.length > 0}
             onExportVideo={doExportVideo}
             bgmFileName={bgm?.fileName ?? null}
             onLoadBgm={loadBgm}
@@ -358,7 +369,7 @@ export default function App() {
             onRemoveBgm={removeBgm}
           />
           {error && <div className="error-bar">{error}</div>}
-          {videoFile && <VideoPreview file={videoFile} cursor={cursor} playing={playing} />}
+          {videoFiles[0] && <VideoPreview file={videoFiles[0]} cursor={cursor} playing={playing} />}
           <Waveform
             clips={clips}
             selection={selection}

@@ -74,30 +74,56 @@ export function isUntouchedVideo(clips: Clip[]): boolean {
   const EPS = 1e-3
   return (
     !!c.videoRange &&
+    c.videoRange.fileIndex === 0 &&
     Math.abs(c.start) < EPS &&
     Math.abs(c.videoRange.start) < EPS &&
     Math.abs(c.videoRange.end - c.videoRange.start - c.buffer.duration) < EPS
   )
 }
 
+/** 두 동영상이 같은 해상도·코덱을 쓰는지 확인한다. 다르면 이어붙이기를 허용하지 않는다. */
+export async function hasSameSpec(a: File, b: File): Promise<boolean> {
+  const [inputA, inputB] = [
+    new Input({ source: new BlobSource(a), formats: ALL_FORMATS }),
+    new Input({ source: new BlobSource(b), formats: ALL_FORMATS }),
+  ]
+  const [trackA, trackB] = await Promise.all([inputA.getPrimaryVideoTrack(), inputB.getPrimaryVideoTrack()])
+  if (!trackA || !trackB) return false
+  const [codecA, codecB, wA, wB, hA, hB] = await Promise.all([
+    trackA.getCodec(),
+    trackB.getCodec(),
+    trackA.getDisplayWidth(),
+    trackB.getDisplayWidth(),
+    trackA.getDisplayHeight(),
+    trackB.getDisplayHeight(),
+  ])
+  return codecA === codecB && wA === wB && hA === hB
+}
+
 /**
  * clips(잘라내기/삭제/재배치가 반영된 오디오 타임라인)의 videoRange 정보를 이용해,
- * 원본 동영상에서 필요한 프레임만 디코딩하고 프로젝트 순서대로 다시 인코딩한다.
+ * 원본 동영상(들)에서 필요한 프레임만 디코딩하고 프로젝트 순서대로 다시 인코딩한다.
  * 오디오는 편집된 오디오로 교체된다. 프레임 정밀 컷을 위해 비디오는 재인코딩된다.
+ * videoFiles는 clip.videoRange.fileIndex가 가리키는 소스 파일 목록이다(이어붙이기 지원).
  */
-export async function reencodeVideoWithClips(videoFile: File, clips: Clip[], audio: AudioBuffer): Promise<Blob> {
+export async function reencodeVideoWithClips(videoFiles: File[], clips: Clip[], audio: AudioBuffer): Promise<Blob> {
   if (clips.some((c) => !c.videoRange)) {
     throw new Error(
       '역재생 등으로 원본 영상과의 연결이 끊어진 구간이 있어 비디오로 내보낼 수 없습니다. 해당 구간을 제거하거나 오디오로만 내보내 주세요.',
     )
   }
 
-  const input = new Input({ source: new BlobSource(videoFile), formats: ALL_FORMATS })
-  const videoTrack = await input.getPrimaryVideoTrack()
-  if (!videoTrack) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
-  if (!(await videoTrack.canDecode())) {
-    throw new Error('이 비디오의 코덱은 브라우저에서 지원되지 않습니다.')
-  }
+  const sinks = await Promise.all(
+    videoFiles.map(async (file) => {
+      const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+      const videoTrack = await input.getPrimaryVideoTrack()
+      if (!videoTrack) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
+      if (!(await videoTrack.canDecode())) {
+        throw new Error('이 비디오의 코덱은 브라우저에서 지원되지 않습니다.')
+      }
+      return new VideoSampleSink(videoTrack)
+    }),
+  )
 
   const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
   const videoSource = new VideoSampleSource({ codec: 'avc', bitrate: QUALITY_HIGH })
@@ -108,10 +134,10 @@ export async function reencodeVideoWithClips(videoFile: File, clips: Clip[], aud
 
   await output.start()
 
-  const sink = new VideoSampleSink(videoTrack)
   const sorted = [...clips].sort((a, b) => a.start - b.start)
   for (const clip of sorted) {
     const range = clip.videoRange!
+    const sink = sinks[range.fileIndex]
     let outTime = clip.start
     for await (const sample of sink.samples(range.start, range.end)) {
       const frame = sample.toVideoFrame()

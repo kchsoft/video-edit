@@ -1,9 +1,11 @@
 import { applyGain, applyRamp, reverseBuffer, trim } from './edit'
 
-/** 클립의 오디오가 원본 동영상 타임라인의 어느 구간([start, end))에서 왔는지. 비디오 컷 편집(내보내기)에 쓰인다. */
+/** 클립의 오디오가 원본 동영상 타임라인의 어느 구간([start, end))에서 왔는지. 비디오 컷 편집(내보내기)에 쓰인다.
+ *  fileIndex는 여러 동영상을 이어붙였을 때 어느 소스 파일인지(App의 videoFiles 배열 인덱스)를 가리킨다. */
 export interface VideoRange {
   start: number
   end: number
+  fileIndex: number
 }
 
 /** 타임라인 위에 놓인 오디오 조각. start는 타임라인 상 위치(초). */
@@ -24,7 +26,7 @@ export function makeClip(buffer: AudioBuffer, start: number, videoRange?: VideoR
 /** videoRange를 클립 내 상대 구간 [a, b)만큼 잘라낸 결과로 좁힌다. */
 function sliceVideoRange(videoRange: VideoRange | undefined, a: number, b: number): VideoRange | undefined {
   if (!videoRange) return undefined
-  return { start: videoRange.start + a, end: videoRange.start + b }
+  return { start: videoRange.start + a, end: videoRange.start + b, fileIndex: videoRange.fileIndex }
 }
 
 const EPS = 1e-6
