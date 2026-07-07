@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { DropZone } from './DropZone'
+import type { CropPreset, VideoTransform } from '../video/transform'
 
 interface Props {
   fileName: string
@@ -30,6 +31,9 @@ interface Props {
   onLoadBgm: (file: File) => void
   onBgmGain: (gain: number) => void
   onRemoveBgm: () => void
+  transform: VideoTransform
+  onRotate: () => void
+  onCropChange: (crop: CropPreset) => void
 }
 
 export function Toolbar(props: Props) {
@@ -155,6 +159,25 @@ export function Toolbar(props: Props) {
           </>
         )}
       </div>
+
+      {props.hasVideo && (
+        <div className="toolbar-group">
+          <button className="btn" onClick={props.onRotate} title="화면 90도 회전 (프로젝트 전체에 적용)">
+            ↻ 회전 {props.transform.rotation}°
+          </button>
+          <select
+            className="bitrate-select"
+            value={props.transform.crop}
+            onChange={(e) => props.onCropChange(e.target.value as CropPreset)}
+            title="화면 크롭 (프로젝트 전체에 적용)"
+          >
+            <option value="none">크롭 없음</option>
+            <option value="square">1:1 정사각형</option>
+            <option value="9:16">9:16 세로</option>
+            <option value="16:9">16:9 가로</option>
+          </select>
+        </div>
+      )}
 
       <div className="toolbar-group toolbar-right">
         {props.hasVideo && (

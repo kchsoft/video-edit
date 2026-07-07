@@ -14,6 +14,7 @@ import {
   QUALITY_HIGH,
 } from 'mediabunny'
 import type { Clip } from '../audio/timeline'
+import { type VideoTransform, targetDimensions } from './transform'
 
 /** 동영상 파일이 (디코딩 가능한) 비디오 트랙을 갖고 있는지 확인한다. */
 export async function hasVideoTrack(file: File): Promise<boolean> {
@@ -106,14 +107,19 @@ export async function hasSameSpec(a: File, b: File): Promise<boolean> {
  * 오디오는 편집된 오디오로 교체된다. 프레임 정밀 컷을 위해 비디오는 재인코딩된다.
  * videoFiles는 clip.videoRange.fileIndex가 가리키는 소스 파일 목록이다(이어붙이기 지원).
  */
-export async function reencodeVideoWithClips(videoFiles: File[], clips: Clip[], audio: AudioBuffer): Promise<Blob> {
+export async function reencodeVideoWithClips(
+  videoFiles: File[],
+  clips: Clip[],
+  audio: AudioBuffer,
+  transform?: VideoTransform,
+): Promise<Blob> {
   if (clips.some((c) => !c.videoRange)) {
     throw new Error(
       '역재생 등으로 원본 영상과의 연결이 끊어진 구간이 있어 비디오로 내보낼 수 없습니다. 해당 구간을 제거하거나 오디오로만 내보내 주세요.',
     )
   }
 
-  const sinks = await Promise.all(
+  const tracks = await Promise.all(
     videoFiles.map(async (file) => {
       const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
       const videoTrack = await input.getPrimaryVideoTrack()
@@ -121,12 +127,20 @@ export async function reencodeVideoWithClips(videoFiles: File[], clips: Clip[], 
       if (!(await videoTrack.canDecode())) {
         throw new Error('이 비디오의 코덱은 브라우저에서 지원되지 않습니다.')
       }
-      return new VideoSampleSink(videoTrack)
+      return videoTrack
     }),
   )
+  const sinks = tracks.map((track) => new VideoSampleSink(track))
 
   const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
-  const videoSource = new VideoSampleSource({ codec: 'avc', bitrate: QUALITY_HIGH })
+  let encodingTransform: import('mediabunny').VideoTransformOptions | undefined
+  if (transform) {
+    const srcWidth = await tracks[0].getDisplayWidth()
+    const srcHeight = await tracks[0].getDisplayHeight()
+    const { width, height } = targetDimensions(srcWidth, srcHeight, transform)
+    encodingTransform = { width, height, fit: 'cover', rotate: transform.rotation }
+  }
+  const videoSource = new VideoSampleSource({ codec: 'avc', bitrate: QUALITY_HIGH, transform: encodingTransform })
   output.addVideoTrack(videoSource)
 
   const audioSource = new AudioBufferSource({ codec: 'aac', bitrate: 128_000 })

@@ -28,6 +28,7 @@ import { VideoPreview } from './components/VideoPreview'
 import { Waveform, type Selection } from './components/Waveform'
 import { hasSameSpec, hasVideoTrack, isUntouchedVideo, muxAudioIntoVideo, reencodeVideoWithClips } from './video/remux'
 import { extractThumbnail } from './video/thumbnails'
+import { DEFAULT_TRANSFORM, isDefaultTransform, type VideoTransform } from './video/transform'
 
 const MAX_HISTORY = 30
 
@@ -36,6 +37,7 @@ export default function App() {
   const [fileName, setFileName] = useState('')
   const [videoFiles, setVideoFiles] = useState<File[]>([])
   const [thumbnails, setThumbnails] = useState<Map<number, ImageBitmap>>(new Map())
+  const [transform, setTransform] = useState<VideoTransform>(DEFAULT_TRANSFORM)
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -83,6 +85,7 @@ export default function App() {
         setClips([makeClip(decoded, 0, isVideo ? { start: 0, end: decoded.duration, fileIndex: 0 } : undefined)])
         setVideoFiles(isVideo ? [file] : [])
         setBgm(null)
+        setTransform(DEFAULT_TRANSFORM)
         setFileName(file.name)
         setLoadCount((n) => n + 1)
         setSelection(null)
@@ -250,10 +253,11 @@ export default function App() {
       // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
       const videoDuration = totalDuration(clips)
       const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
-      // 영상을 자르거나 재배치하지 않았다면 재인코딩 없이 원본 화질 그대로 mux, 편집했다면 프레임 정밀 재인코딩.
-      const blob = isUntouchedVideo(clips)
-        ? await muxAudioIntoVideo(videoFiles[0], merged)
-        : await reencodeVideoWithClips(videoFiles, clips, merged)
+      // 영상을 자르거나 재배치하지 않았고 회전/크롭도 없다면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 재인코딩.
+      const blob =
+        isUntouchedVideo(clips) && isDefaultTransform(transform)
+          ? await muxAudioIntoVideo(videoFiles[0], merged)
+          : await reencodeVideoWithClips(videoFiles, clips, merged, transform)
       const base = fileName.replace(/\.[^.]+$/, '') || 'video'
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -265,7 +269,7 @@ export default function App() {
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFiles, fileName, withBgm])
+  }, [clips, videoFiles, fileName, withBgm, transform])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -391,9 +395,16 @@ export default function App() {
             onLoadBgm={loadBgm}
             onBgmGain={applyBgmGain}
             onRemoveBgm={removeBgm}
+            transform={transform}
+            onRotate={() =>
+              setTransform((t) => ({ ...t, rotation: ((t.rotation + 90) % 360) as VideoTransform['rotation'] }))
+            }
+            onCropChange={(crop) => setTransform((t) => ({ ...t, crop }))}
           />
           {error && <div className="error-bar">{error}</div>}
-          {videoFiles[0] && <VideoPreview file={videoFiles[0]} cursor={cursor} playing={playing} />}
+          {videoFiles[0] && (
+            <VideoPreview file={videoFiles[0]} cursor={cursor} playing={playing} transform={transform} />
+          )}
           <Waveform
             clips={clips}
             selection={selection}
