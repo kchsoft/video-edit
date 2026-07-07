@@ -23,13 +23,16 @@ import { Player } from './audio/player'
 import { DropZone } from './components/DropZone'
 import { Toolbar } from './components/Toolbar'
 import { TransportBar } from './components/TransportBar'
+import { VideoPreview } from './components/VideoPreview'
 import { Waveform, type Selection } from './components/Waveform'
+import { hasVideoTrack, muxAudioIntoVideo } from './video/remux'
 
 const MAX_HISTORY = 30
 
 export default function App() {
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [fileName, setFileName] = useState('')
+  const [videoFile, setVideoFile] = useState<File | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
   const [cursor, setCursor] = useState(0)
@@ -66,7 +69,9 @@ export default function App() {
       setError('')
       try {
         const decoded = await decodeFile(file)
+        const isVideo = await hasVideoTrack(file)
         setClips([makeClip(decoded, 0)])
+        setVideoFile(isVideo ? file : null)
         setFileName(file.name)
         setLoadCount((n) => n + 1)
         setSelection(null)
@@ -194,6 +199,30 @@ export default function App() {
     [clips, fileName],
   )
 
+  const doExportVideo = useCallback(async () => {
+    if (!clips || clips.length === 0 || !videoFile) {
+      setError('내보낼 동영상이 없습니다.')
+      return
+    }
+    setExporting(true)
+    setError('')
+    try {
+      await new Promise((r) => setTimeout(r, 30))
+      const merged = flatten(clips)
+      const blob = await muxAudioIntoVideo(videoFile, merged)
+      const base = fileName.replace(/\.[^.]+$/, '') || 'video'
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `${base}-edited.mp4`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '동영상 내보내기에 실패했습니다.')
+    } finally {
+      setExporting(false)
+    }
+  }, [clips, videoFile, fileName])
+
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
   }, [selection, applyEdit])
@@ -290,8 +319,11 @@ export default function App() {
             onUndo={undo}
             onRedo={redo}
             onExport={doExport}
+            hasVideo={!!videoFile}
+            onExportVideo={doExportVideo}
           />
           {error && <div className="error-bar">{error}</div>}
+          {videoFile && <VideoPreview file={videoFile} cursor={cursor} playing={playing} />}
           <Waveform
             clips={clips}
             selection={selection}

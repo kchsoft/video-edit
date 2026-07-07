@@ -24,6 +24,8 @@ interface Props {
   onUndo: () => void
   onRedo: () => void
   onExport: (format: 'wav' | 'mp3', kbps?: number) => void
+  hasVideo: boolean
+  onExportVideo: () => void
 }
 
 export function Toolbar(props: Props) {
@@ -116,6 +118,16 @@ export function Toolbar(props: Props) {
       </div>
 
       <div className="toolbar-group toolbar-right">
+        {props.hasVideo && (
+          <button
+            className="btn btn-primary"
+            disabled={props.exporting}
+            onClick={props.onExportVideo}
+            title="편집한 오디오를 원본 화질 그대로의 영상에 합쳐 mp4로 저장"
+          >
+            {props.exporting ? '내보내는 중…' : 'MP4 저장'}
+          </button>
+        )}
         <button className="btn btn-primary" disabled={props.exporting} onClick={() => props.onExport('wav')}>
           WAV 저장
         </button>
