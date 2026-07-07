@@ -16,6 +16,7 @@ import {
 import type { Clip } from '../audio/timeline'
 import { type VideoTransform, targetDimensions } from './transform'
 import { type TextOverlay, overlayAt, drawOverlayText } from './overlay'
+import { type ColorAdjust, isDefaultColor, toCssFilter } from './color'
 
 /** 동영상 파일이 (디코딩 가능한) 비디오 트랙을 갖고 있는지 확인한다. */
 export async function hasVideoTrack(file: File): Promise<boolean> {
@@ -114,6 +115,7 @@ export async function reencodeVideoWithClips(
   audio: AudioBuffer,
   transform?: VideoTransform,
   overlays?: TextOverlay[],
+  color?: ColorAdjust,
 ): Promise<Blob> {
   if (clips.some((c) => !c.videoRange)) {
     throw new Error(
@@ -136,8 +138,10 @@ export async function reencodeVideoWithClips(
 
   const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
   const hasOverlays = !!overlays && overlays.length > 0
+  const hasColor = !!color && !isDefaultColor(color)
+  const needsPixelProcessing = hasOverlays || hasColor
   let encodingTransform: import('mediabunny').VideoTransformOptions | undefined
-  if (transform || hasOverlays) {
+  if (transform || needsPixelProcessing) {
     const srcWidth = await tracks[0].getDisplayWidth()
     const srcHeight = await tracks[0].getDisplayHeight()
     const { width, height } = targetDimensions(srcWidth, srcHeight, transform ?? { rotation: 0, crop: 'none' })
@@ -146,15 +150,16 @@ export async function reencodeVideoWithClips(
       height,
       fit: 'cover',
       rotate: transform?.rotation ?? 0,
-      force: hasOverlays,
-      process: hasOverlays
+      force: needsPixelProcessing,
+      process: needsPixelProcessing
         ? (sample) => {
-            const overlay = overlayAt(overlays!, sample.timestamp)
-            if (!overlay) return sample
             const canvas = new OffscreenCanvas(sample.displayWidth, sample.displayHeight)
             const ctx = canvas.getContext('2d')!
+            if (hasColor) ctx.filter = toCssFilter(color!)
             sample.draw(ctx, 0, 0, sample.displayWidth, sample.displayHeight)
-            drawOverlayText(ctx, overlay.text, sample.displayWidth, sample.displayHeight)
+            ctx.filter = 'none'
+            const overlay = hasOverlays ? overlayAt(overlays!, sample.timestamp) : null
+            if (overlay) drawOverlayText(ctx, overlay.text, sample.displayWidth, sample.displayHeight)
             return new VideoSample(canvas, { timestamp: sample.timestamp, duration: sample.duration })
           }
         : undefined,

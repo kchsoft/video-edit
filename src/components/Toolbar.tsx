@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { DropZone } from './DropZone'
 import type { CropPreset, VideoTransform } from '../video/transform'
 import type { TextOverlay } from '../video/overlay'
+import type { ColorAdjust } from '../video/color'
 
 interface Props {
   fileName: string
@@ -38,6 +39,8 @@ interface Props {
   overlays: TextOverlay[]
   onAddOverlay: (text: string) => void
   onRemoveOverlay: (id: number) => void
+  color: ColorAdjust
+  onColorChange: (color: ColorAdjust) => void
 }
 
 function formatTime(seconds: number): string {
@@ -187,6 +190,51 @@ export function Toolbar(props: Props) {
             <option value="9:16">9:16 세로</option>
             <option value="16:9">16:9 가로</option>
           </select>
+        </div>
+      )}
+
+      {props.hasVideo && (
+        <div className="toolbar-group">
+          <label className="gain-label" title="밝기">
+            밝기
+            <input
+              type="range"
+              min={-100}
+              max={100}
+              step={5}
+              value={props.color.brightness}
+              onChange={(e) => props.onColorChange({ ...props.color, brightness: Number(e.target.value) })}
+            />
+          </label>
+          <label className="gain-label" title="대비">
+            대비
+            <input
+              type="range"
+              min={-100}
+              max={100}
+              step={5}
+              value={props.color.contrast}
+              onChange={(e) => props.onColorChange({ ...props.color, contrast: Number(e.target.value) })}
+            />
+          </label>
+          <label className="gain-label" title="채도">
+            채도
+            <input
+              type="range"
+              min={-100}
+              max={100}
+              step={5}
+              value={props.color.saturation}
+              onChange={(e) => props.onColorChange({ ...props.color, saturation: Number(e.target.value) })}
+            />
+          </label>
+          <button
+            className="btn"
+            onClick={() => props.onColorChange({ brightness: 0, contrast: 0, saturation: 0 })}
+            title="색보정 초기화"
+          >
+            초기화
+          </button>
         </div>
       )}
 
