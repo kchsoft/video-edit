@@ -42,6 +42,7 @@ export default function App() {
   const [transform, setTransform] = useState<VideoTransform>(DEFAULT_TRANSFORM)
   const [overlays, setOverlays] = useState<TextOverlay[]>([])
   const [color, setColor] = useState<ColorAdjust>(DEFAULT_COLOR)
+  const [crossfade, setCrossfade] = useState(false)
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -92,6 +93,7 @@ export default function App() {
         setTransform(DEFAULT_TRANSFORM)
         setOverlays([])
         setColor(DEFAULT_COLOR)
+        setCrossfade(false)
         setFileName(file.name)
         setLoadCount((n) => n + 1)
         setSelection(null)
@@ -274,11 +276,15 @@ export default function App() {
       // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
       const videoDuration = totalDuration(clips)
       const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
-      // 영상을 자르거나 재배치하지 않았고 회전/크롭/자막/색보정도 없다면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 재인코딩.
+      // 영상을 자르거나 재배치하지 않았고 회전/크롭/자막/색보정/크로스페이드도 없다면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 재인코딩.
       const blob =
-        isUntouchedVideo(clips) && isDefaultTransform(transform) && overlays.length === 0 && isDefaultColor(color)
+        isUntouchedVideo(clips) &&
+        isDefaultTransform(transform) &&
+        overlays.length === 0 &&
+        isDefaultColor(color) &&
+        !crossfade
           ? await muxAudioIntoVideo(videoFiles[0], merged)
-          : await reencodeVideoWithClips(videoFiles, clips, merged, transform, overlays, color)
+          : await reencodeVideoWithClips(videoFiles, clips, merged, transform, overlays, color, crossfade)
       const base = fileName.replace(/\.[^.]+$/, '') || 'video'
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -290,7 +296,7 @@ export default function App() {
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFiles, fileName, withBgm, transform, overlays, color])
+  }, [clips, videoFiles, fileName, withBgm, transform, overlays, color, crossfade])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -426,6 +432,8 @@ export default function App() {
             onRemoveOverlay={removeOverlay}
             color={color}
             onColorChange={setColor}
+            crossfade={crossfade}
+            onCrossfadeChange={setCrossfade}
           />
           {error && <div className="error-bar">{error}</div>}
           {videoFiles[0] && (

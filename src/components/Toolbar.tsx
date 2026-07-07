@@ -41,6 +41,8 @@ interface Props {
   onRemoveOverlay: (id: number) => void
   color: ColorAdjust
   onColorChange: (color: ColorAdjust) => void
+  crossfade: boolean
+  onCrossfadeChange: (value: boolean) => void
 }
 
 function formatTime(seconds: number): string {
@@ -235,6 +237,14 @@ export function Toolbar(props: Props) {
           >
             초기화
           </button>
+          <label className="gain-label" title="인접한 클립 사이 경계를 크로스페이드로 자연스럽게 전환(고정 0.5초)">
+            <input
+              type="checkbox"
+              checked={props.crossfade}
+              onChange={(e) => props.onCrossfadeChange(e.target.checked)}
+            />
+            크로스페이드
+          </label>
         </div>
       )}
 

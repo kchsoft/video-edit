@@ -14,9 +14,12 @@ import {
   QUALITY_HIGH,
 } from 'mediabunny'
 import type { Clip } from '../audio/timeline'
+import { trim } from '../audio/edit'
 import { type VideoTransform, targetDimensions } from './transform'
 import { type TextOverlay, overlayAt, drawOverlayText } from './overlay'
 import { type ColorAdjust, isDefaultColor, toCssFilter } from './color'
+
+const CROSSFADE_DURATION = 0.5 // 초. 클립 경계 크로스페이드 길이(고정).
 
 /** 동영상 파일이 (디코딩 가능한) 비디오 트랙을 갖고 있는지 확인한다. */
 export async function hasVideoTrack(file: File): Promise<boolean> {
@@ -116,6 +119,7 @@ export async function reencodeVideoWithClips(
   transform?: VideoTransform,
   overlays?: TextOverlay[],
   color?: ColorAdjust,
+  crossfade?: boolean,
 ): Promise<Blob> {
   if (clips.some((c) => !c.videoRange)) {
     throw new Error(
@@ -174,21 +178,67 @@ export async function reencodeVideoWithClips(
   await output.start()
 
   const sorted = [...clips].sort((a, b) => a.start - b.start)
-  for (const clip of sorted) {
+
+  /** 인접한 두 클립 사이 실제 적용할 크로스페이드 길이(초). 인접하지 않으면 0. */
+  const boundaryFadeLen = (a: Clip, b: Clip): number => {
+    if (!crossfade) return 0
+    const adjacent = Math.abs(b.start - (a.start + a.buffer.duration)) < 1e-3
+    if (!adjacent) return 0
+    return Math.min(CROSSFADE_DURATION, a.buffer.duration / 2, b.buffer.duration / 2)
+  }
+
+  /** sample을(회전/크롭 전 원본 좌표로) outTime에 배치할 출력용 VideoSample을 만든다.
+   *  blendWith가 있으면 alpha 비율로 겹쳐 그린 크로스페이드 프레임을 만든다. */
+  const buildOutputSample = (sample: VideoSample, outTime: number, blendWith?: VideoSample | null, alpha = 0): VideoSample => {
+    if (!blendWith) {
+      const frame = sample.toVideoFrame()
+      return new VideoSample(frame, { timestamp: outTime, duration: sample.duration })
+    }
+    const canvas = new OffscreenCanvas(sample.displayWidth, sample.displayHeight)
+    const ctx = canvas.getContext('2d')!
+    sample.draw(ctx, 0, 0, sample.displayWidth, sample.displayHeight)
+    ctx.globalAlpha = alpha
+    blendWith.draw(ctx, 0, 0, sample.displayWidth, sample.displayHeight)
+    ctx.globalAlpha = 1
+    return new VideoSample(canvas, { timestamp: outTime, duration: sample.duration })
+  }
+
+  // 크로스페이드로 겹쳐지는 시간만큼 이후 클립들의 출력 위치가 앞당겨진다(누적).
+  let shift = 0
+  for (let i = 0; i < sorted.length; i++) {
+    const clip = sorted[i]
     const range = clip.videoRange!
     const sink = sinks[range.fileIndex]
-    let outTime = clip.start
-    for await (const sample of sink.samples(range.start, range.end)) {
-      const frame = sample.toVideoFrame()
-      const retimed = new VideoSample(frame, { timestamp: outTime })
-      await videoSource.add(retimed)
-      retimed.close()
+    const nextClip = sorted[i + 1]
+    const prevClip = sorted[i - 1]
+    const fadeInLen = prevClip ? boundaryFadeLen(prevClip, clip) : 0
+    const fadeOutLen = nextClip ? boundaryFadeLen(clip, nextClip) : 0
+    const fadeOutStart = range.end - fadeOutLen
+
+    // 이 클립의 페이드인된 앞부분은 이전 클립의 꼬리 루프에서 이미 블렌딩해 출력했으므로 건너뛴다.
+    let outTime = clip.start - shift
+    shift += fadeInLen
+    for await (const sample of sink.samples(range.start + fadeInLen, range.end)) {
+      let blendWith: VideoSample | null = null
+      let alpha = 0
+      if (fadeOutLen > 0 && sample.timestamp >= fadeOutStart) {
+        alpha = Math.min(1, (sample.timestamp - fadeOutStart) / fadeOutLen)
+        const nextRange = nextClip.videoRange!
+        const nextTimestamp = nextRange.start + (sample.timestamp - fadeOutStart)
+        blendWith = await sinks[nextRange.fileIndex].getSample(nextTimestamp)
+      }
+      const out = buildOutputSample(sample, outTime, blendWith, alpha)
+      await videoSource.add(out)
+      out.close()
+      blendWith?.close()
       sample.close()
       outTime += sample.duration
     }
   }
 
-  await audioSource.add(audio)
+  // 크로스페이드로 영상 길이가 줄어든 만큼 오디오도 맞춰 자른다(영상 트랙보다 오디오가 길게 남지 않도록).
+  const audioToAdd = shift > 0 ? trim(audio, 0, Math.max(0, audio.duration - shift)) : audio
+  await audioSource.add(audioToAdd)
   await output.finalize()
 
   const buffer = output.target.buffer
