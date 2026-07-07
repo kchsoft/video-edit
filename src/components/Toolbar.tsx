@@ -26,11 +26,16 @@ interface Props {
   onExport: (format: 'wav' | 'mp3', kbps?: number) => void
   hasVideo: boolean
   onExportVideo: () => void
+  bgmFileName: string | null
+  onLoadBgm: (file: File) => void
+  onBgmGain: (gain: number) => void
+  onRemoveBgm: () => void
 }
 
 export function Toolbar(props: Props) {
   const [gainDb, setGainDb] = useState(0)
   const [kbps, setKbps] = useState(192)
+  const [bgmGainDb, setBgmGainDb] = useState(0)
 
   return (
     <div className="toolbar">
@@ -115,6 +120,40 @@ export function Toolbar(props: Props) {
         >
           적용{props.hasSelection ? ' (선택)' : ' (전체)'}
         </button>
+      </div>
+
+      <div className="toolbar-group">
+        <DropZone onFile={props.onLoadBgm} compact label="BGM" title="배경음악 보조 트랙 추가" />
+        {props.bgmFileName && (
+          <>
+            <span className="file-name" title={props.bgmFileName}>
+              {props.bgmFileName}
+            </span>
+            <label className="gain-label">
+              볼륨
+              <input
+                type="range"
+                min={-24}
+                max={24}
+                step={1}
+                value={bgmGainDb}
+                onChange={(e) => setBgmGainDb(Number(e.target.value))}
+              />
+              <span className="gain-value">{bgmGainDb > 0 ? `+${bgmGainDb}` : bgmGainDb} dB</span>
+            </label>
+            <button
+              className="btn"
+              disabled={bgmGainDb === 0}
+              onClick={() => props.onBgmGain(Math.pow(10, bgmGainDb / 20))}
+              title="BGM 볼륨 적용"
+            >
+              적용
+            </button>
+            <button className="btn" onClick={props.onRemoveBgm} title="BGM 트랙 제거">
+              ✕ BGM 제거
+            </button>
+          </>
+        )}
       </div>
 
       <div className="toolbar-group toolbar-right">

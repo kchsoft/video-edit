@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { applyGain, trim } from './audio/edit'
 import { decodeFile } from './audio/decode'
 import {
   canSplitAt,
@@ -33,6 +34,7 @@ export default function App() {
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [fileName, setFileName] = useState('')
   const [videoFile, setVideoFile] = useState<File | null>(null)
+  const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
   const [cursor, setCursor] = useState(0)
@@ -58,6 +60,12 @@ export default function App() {
 
   const duration = clips ? totalDuration(clips) : 0
 
+  /** 재생/내보내기용으로 BGM을 0초 위치의 보조 클립으로 얹은 임시 목록을 만든다. */
+  const withBgm = useCallback(
+    (cl: Clip[]) => (bgm ? [...cl, makeClip(bgm.buffer, 0)] : cl),
+    [bgm],
+  )
+
   const stopPlayback = useCallback(() => {
     player.stop()
     setPlaying(false)
@@ -72,6 +80,7 @@ export default function App() {
         const isVideo = await hasVideoTrack(file)
         setClips([makeClip(decoded, 0)])
         setVideoFile(isVideo ? file : null)
+        setBgm(null)
         setFileName(file.name)
         setLoadCount((n) => n + 1)
         setSelection(null)
@@ -109,6 +118,23 @@ export default function App() {
     },
     [clips, openFile, stopPlayback],
   )
+
+  /** 배경음악을 보조 트랙으로 불러온다(기존 프로젝트 오디오와 독립적으로 볼륨 조절 후 믹싱). */
+  const loadBgm = useCallback(async (file: File) => {
+    setError('')
+    try {
+      const decoded = await decodeFile(file)
+      setBgm({ buffer: decoded, fileName: file.name })
+    } catch {
+      setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오 포맷인지 확인해 주세요.`)
+    }
+  }, [])
+
+  const applyBgmGain = useCallback((gain: number) => {
+    setBgm((cur) => (cur ? { ...cur, buffer: applyGain(cur.buffer, 0, cur.buffer.duration, gain) } : cur))
+  }, [])
+
+  const removeBgm = useCallback(() => setBgm(null), [])
 
   /** 편집 연산을 적용하고 undo 히스토리에 기록한다. */
   const applyEdit = useCallback(
@@ -161,10 +187,10 @@ export default function App() {
     } else {
       const from = selection ? selection.start : cursor >= duration - 0.01 ? 0 : cursor
       const until = selection ? selection.end : undefined
-      player.play(clips, from, until, loop)
+      player.play(withBgm(clips), from, until, loop)
       setPlaying(true)
     }
-  }, [clips, player, selection, cursor, duration, loop, stopPlayback])
+  }, [clips, player, selection, cursor, duration, loop, stopPlayback, withBgm])
 
   const stopToStart = useCallback(() => {
     stopPlayback()
@@ -182,7 +208,7 @@ export default function App() {
       try {
         // UI가 "인코딩 중" 상태를 그릴 시간을 준다 (인코딩은 메인 스레드에서 동기 실행)
         await new Promise((r) => setTimeout(r, 30))
-        const merged = flatten(clips)
+        const merged = flatten(withBgm(clips))
         const blob = format === 'wav' ? encodeWav(merged) : encodeMp3(merged, kbps)
         const base = fileName.replace(/\.[^.]+$/, '') || 'audio'
         const a = document.createElement('a')
@@ -196,7 +222,7 @@ export default function App() {
         setExporting(false)
       }
     },
-    [clips, fileName],
+    [clips, fileName, withBgm],
   )
 
   const doExportVideo = useCallback(async () => {
@@ -208,7 +234,9 @@ export default function App() {
     setError('')
     try {
       await new Promise((r) => setTimeout(r, 30))
-      const merged = flatten(clips)
+      // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
+      const videoDuration = totalDuration(clips)
+      const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
       const blob = await muxAudioIntoVideo(videoFile, merged)
       const base = fileName.replace(/\.[^.]+$/, '') || 'video'
       const a = document.createElement('a')
@@ -221,7 +249,7 @@ export default function App() {
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFile, fileName])
+  }, [clips, videoFile, fileName, withBgm])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -321,6 +349,10 @@ export default function App() {
             onExport={doExport}
             hasVideo={!!videoFile}
             onExportVideo={doExportVideo}
+            bgmFileName={bgm?.fileName ?? null}
+            onLoadBgm={loadBgm}
+            onBgmGain={applyBgmGain}
+            onRemoveBgm={removeBgm}
           />
           {error && <div className="error-bar">{error}</div>}
           {videoFile && <VideoPreview file={videoFile} cursor={cursor} playing={playing} />}
