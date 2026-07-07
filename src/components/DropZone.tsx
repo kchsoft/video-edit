@@ -25,7 +25,7 @@ export function DropZone({ onFile, compact, label = '열기', title = '다른 �
         <input
           ref={inputRef}
           type="file"
-          accept="audio/*"
+          accept="audio/*,video/*"
           hidden
           onChange={(e) => {
             handleFiles(e.target.files)
@@ -52,12 +52,12 @@ export function DropZone({ onFile, compact, label = '열기', title = '다른 �
       }}
     >
       <div className="dropzone-icon">♪</div>
-      <p className="dropzone-title">오디오 파일을 여기에 끌어다 놓거나 클릭해서 선택하세요</p>
-      <p className="dropzone-sub">MP3, WAV, OGG, M4A 등 브라우저가 지원하는 모든 포맷</p>
+      <p className="dropzone-title">오디오·동영상 파일을 여기에 끌어다 놓거나 클릭해서 선택하세요</p>
+      <p className="dropzone-sub">MP3, WAV, OGG, M4A / MP4, MOV, WEBM 등 브라우저가 지원하는 포맷</p>
       <input
         ref={inputRef}
         type="file"
-        accept="audio/*"
+        accept="audio/*,video/*"
         hidden
         onChange={(e) => {
           handleFiles(e.target.files)

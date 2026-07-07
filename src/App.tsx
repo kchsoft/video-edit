@@ -76,7 +76,7 @@ export default function App() {
         setHistorySize(0)
         setFutureSize(0)
       } catch {
-        setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오 포맷인지 확인해 주세요.`)
+        setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오/동영상 포맷(MP3, WAV, MP4, MOV, WEBM 등)인지 확인해 주세요.`)
       }
     },
     [stopPlayback],
@@ -99,7 +99,7 @@ export default function App() {
         setFutureSize(0)
         setClips([...clips, makeClip(decoded, at)])
       } catch {
-        setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오 포맷인지 확인해 주세요.`)
+        setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오/동영상 포맷(MP3, WAV, MP4, MOV, WEBM 등)인지 확인해 주세요.`)
       }
     },
     [clips, openFile, stopPlayback],
@@ -325,7 +325,7 @@ export default function App() {
         <>
           <header className="landing-header">
             <h1>Music Edit</h1>
-            <p>브라우저에서 바로 쓰는 간단한 음원 편집기 — 파일은 어디에도 업로드되지 않습니다.</p>
+            <p>브라우저에서 바로 쓰는 간단한 음원 편집기 — 동영상에서 오디오만 뽑아낼 수도 있습니다. 파일은 어디에도 업로드되지 않습니다.</p>
           </header>
           {error && <div className="error-bar">{error}</div>}
           <DropZone onFile={openFile} />
