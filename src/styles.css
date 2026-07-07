@@ -1,0 +1,244 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  background: #f7f8fa;
+  color: #1c2024;
+  font-size: 14px;
+}
+
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  gap: 12px;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+/* ── 랜딩 ───────────────────────────── */
+
+.landing-header {
+  text-align: center;
+  margin-top: 10vh;
+}
+
+.landing-header h1 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.landing-header p {
+  color: #6b7280;
+  margin-top: 8px;
+}
+
+.dropzone {
+  border: 2px dashed #c3cad2;
+  border-radius: 12px;
+  background: #fff;
+  padding: 64px 24px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.dropzone:hover,
+.dropzone.drag-over {
+  border-color: #4f7cff;
+  background: #f5f8ff;
+}
+
+.dropzone-icon {
+  font-size: 40px;
+  color: #4f7cff;
+  margin-bottom: 12px;
+}
+
+.dropzone-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.dropzone-sub {
+  color: #8a929b;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+/* ── 툴바 ───────────────────────────── */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  background: #fff;
+  border: 1px solid #e2e6ea;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.toolbar-right {
+  margin-left: auto;
+}
+
+.file-name {
+  font-weight: 600;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid #d0d5da;
+  background: #fff;
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-size: 13px;
+  font-family: inherit;
+  color: #1c2024;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.1s, border-color 0.1s;
+}
+
+.btn:hover:not(:disabled) {
+  background: #f1f4f8;
+  border-color: #b6bec7;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn-primary {
+  background: #4f7cff;
+  border-color: #4f7cff;
+  color: #fff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #3d68e8;
+  border-color: #3d68e8;
+}
+
+.btn-play {
+  min-width: 110px;
+}
+
+.btn-toggled {
+  background: #eef3ff;
+  border-color: #4f7cff;
+  color: #2952cc;
+}
+
+.bitrate-select {
+  appearance: none;
+  border: 1px solid #d0d5da;
+  background: #fff;
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: inherit;
+  color: #1c2024;
+  cursor: pointer;
+}
+
+.gain-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #4a5158;
+}
+
+.gain-label input[type='range'] {
+  width: 110px;
+  accent-color: #4f7cff;
+}
+
+.gain-value {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+  color: #1c2024;
+}
+
+/* ── 파형 ───────────────────────────── */
+
+.waveform {
+  flex: 1;
+  min-height: 220px;
+  background: #fff;
+  border: 1px solid #e2e6ea;
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: text;
+  user-select: none;
+}
+
+.waveform canvas {
+  display: block;
+}
+
+/* ── 트랜스포트 ─────────────────────── */
+
+.transport {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: #fff;
+  border: 1px solid #e2e6ea;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.time-display {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.selection-display {
+  font-variant-numeric: tabular-nums;
+  color: #2952cc;
+  background: #eef3ff;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 13px;
+}
+
+.hint {
+  margin-left: auto;
+  color: #9aa1a9;
+  font-size: 12px;
+}
+
+.error-bar {
+  background: #fdecec;
+  border: 1px solid #f5c2c4;
+  color: #b3261e;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+}

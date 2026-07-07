@@ -1,0 +1,336 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { decodeFile } from './audio/decode'
+import {
+  canSplitAt,
+  copyRange,
+  cutRange,
+  flatten,
+  insertClips,
+  makeClip,
+  mapFade,
+  mapGain,
+  mapReverse,
+  moveClip,
+  normalize,
+  rippleDelete,
+  splitAt,
+  totalDuration,
+  type Clip,
+} from './audio/timeline'
+import { encodeWav } from './audio/encodeWav'
+import { encodeMp3 } from './audio/encodeMp3'
+import { Player } from './audio/player'
+import { DropZone } from './components/DropZone'
+import { Toolbar } from './components/Toolbar'
+import { TransportBar } from './components/TransportBar'
+import { Waveform, type Selection } from './components/Waveform'
+
+const MAX_HISTORY = 30
+
+export default function App() {
+  const [clips, setClips] = useState<Clip[] | null>(null)
+  const [fileName, setFileName] = useState('')
+  const [loadCount, setLoadCount] = useState(0)
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const [cursor, setCursor] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [loop, setLoop] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [error, setError] = useState('')
+  const [clipboard, setClipboard] = useState<Clip[]>([])
+
+  const historyRef = useRef<Clip[][]>([])
+  const futureRef = useRef<Clip[][]>([])
+  const [historySize, setHistorySize] = useState(0)
+  const [futureSize, setFutureSize] = useState(0)
+
+  const playerRef = useRef<Player | null>(null)
+  if (!playerRef.current) {
+    playerRef.current = new Player(
+      (pos) => setCursor(pos),
+      () => setPlaying(false),
+    )
+  }
+  const player = playerRef.current
+
+  const duration = clips ? totalDuration(clips) : 0
+
+  const stopPlayback = useCallback(() => {
+    player.stop()
+    setPlaying(false)
+  }, [player])
+
+  const openFile = useCallback(
+    async (file: File) => {
+      stopPlayback()
+      setError('')
+      try {
+        const decoded = await decodeFile(file)
+        setClips([makeClip(decoded, 0)])
+        setFileName(file.name)
+        setLoadCount((n) => n + 1)
+        setSelection(null)
+        setCursor(0)
+        historyRef.current = []
+        futureRef.current = []
+        setHistorySize(0)
+        setFutureSize(0)
+      } catch {
+        setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오 포맷인지 확인해 주세요.`)
+      }
+    },
+    [stopPlayback],
+  )
+
+  /** 현재 작업을 유지한 채 새 음원을 타임라인 끝에 클립으로 추가한다. */
+  const addFile = useCallback(
+    async (file: File) => {
+      if (!clips) return openFile(file)
+      stopPlayback()
+      setError('')
+      try {
+        const decoded = await decodeFile(file)
+        const at = totalDuration(clips)
+        // applyEdit은 클로저의 clips를 쓰므로 히스토리 기록을 직접 처리
+        historyRef.current.push(clips)
+        if (historyRef.current.length > MAX_HISTORY) historyRef.current.shift()
+        futureRef.current = []
+        setHistorySize(historyRef.current.length)
+        setFutureSize(0)
+        setClips([...clips, makeClip(decoded, at)])
+      } catch {
+        setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오 포맷인지 확인해 주세요.`)
+      }
+    },
+    [clips, openFile, stopPlayback],
+  )
+
+  /** 편집 연산을 적용하고 undo 히스토리에 기록한다. */
+  const applyEdit = useCallback(
+    (fn: (clips: Clip[]) => Clip[], opts?: { clearSelection?: boolean }) => {
+      if (!clips) return
+      stopPlayback()
+      const next = fn(clips)
+      historyRef.current.push(clips)
+      if (historyRef.current.length > MAX_HISTORY) historyRef.current.shift()
+      futureRef.current = []
+      setHistorySize(historyRef.current.length)
+      setFutureSize(0)
+      setClips(next)
+      if (opts?.clearSelection !== false) setSelection(null)
+      setCursor((c) => Math.min(c, totalDuration(next)))
+    },
+    [clips, stopPlayback],
+  )
+
+  const undo = useCallback(() => {
+    if (!clips || historyRef.current.length === 0) return
+    stopPlayback()
+    const prev = historyRef.current.pop()!
+    futureRef.current.push(clips)
+    setHistorySize(historyRef.current.length)
+    setFutureSize(futureRef.current.length)
+    setClips(prev)
+    setSelection(null)
+    setCursor((c) => Math.min(c, totalDuration(prev)))
+  }, [clips, stopPlayback])
+
+  const redo = useCallback(() => {
+    if (!clips || futureRef.current.length === 0) return
+    stopPlayback()
+    const next = futureRef.current.pop()!
+    historyRef.current.push(clips)
+    setHistorySize(historyRef.current.length)
+    setFutureSize(futureRef.current.length)
+    setClips(next)
+    setSelection(null)
+    setCursor((c) => Math.min(c, totalDuration(next)))
+  }, [clips, stopPlayback])
+
+  const playPause = useCallback(() => {
+    if (!clips) return
+    if (player.isPlaying) {
+      const pos = player.position()
+      if (pos !== null) setCursor(pos)
+      stopPlayback()
+    } else {
+      const from = selection ? selection.start : cursor >= duration - 0.01 ? 0 : cursor
+      const until = selection ? selection.end : undefined
+      player.play(clips, from, until, loop)
+      setPlaying(true)
+    }
+  }, [clips, player, selection, cursor, duration, loop, stopPlayback])
+
+  const stopToStart = useCallback(() => {
+    stopPlayback()
+    setCursor(selection ? selection.start : 0)
+  }, [stopPlayback, selection])
+
+  const doExport = useCallback(
+    async (format: 'wav' | 'mp3', kbps?: number) => {
+      if (!clips || clips.length === 0) {
+        setError('내보낼 오디오가 없습니다.')
+        return
+      }
+      setExporting(true)
+      setError('')
+      try {
+        // UI가 "인코딩 중" 상태를 그릴 시간을 준다 (인코딩은 메인 스레드에서 동기 실행)
+        await new Promise((r) => setTimeout(r, 30))
+        const merged = flatten(clips)
+        const blob = format === 'wav' ? encodeWav(merged) : encodeMp3(merged, kbps)
+        const base = fileName.replace(/\.[^.]+$/, '') || 'audio'
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = `${base}-edited.${format}`
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+      } catch {
+        setError('내보내기에 실패했습니다.')
+      } finally {
+        setExporting(false)
+      }
+    },
+    [clips, fileName],
+  )
+
+  const cutSelection = useCallback(() => {
+    if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
+  }, [selection, applyEdit])
+
+  const deleteSelection = useCallback(() => {
+    if (selection) applyEdit((cl) => rippleDelete(cl, selection.start, selection.end))
+  }, [selection, applyEdit])
+
+  const splitAtCursor = useCallback(() => {
+    if (clips && canSplitAt(clips, cursor)) {
+      applyEdit((cl) => splitAt(cl, cursor), { clearSelection: false })
+    }
+  }, [clips, cursor, applyEdit])
+
+  const copySelection = useCallback(() => {
+    if (clips && selection) setClipboard(copyRange(clips, selection.start, selection.end))
+  }, [clips, selection])
+
+  const pasteClipboard = useCallback(() => {
+    if (clipboard.length === 0) return
+    const span = totalDuration(clipboard)
+    const at = cursor
+    applyEdit((cl) => insertClips(cl, clipboard, at), { clearSelection: false })
+    setCursor(at + span)
+  }, [clipboard, cursor, applyEdit])
+
+  // 키보드 단축키
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement
+      if (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range') return
+      if (e.code === 'Space') {
+        e.preventDefault()
+        playPause()
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) redo()
+        else undo()
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'e') {
+        e.preventDefault()
+        splitAtCursor()
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selection) {
+        e.preventDefault()
+        copySelection()
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v' && clipboard.length > 0) {
+        e.preventDefault()
+        pasteClipboard()
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
+        e.preventDefault()
+        cutSelection()
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [playPause, undo, redo, selection, clipboard, cutSelection, splitAtCursor, copySelection, pasteClipboard])
+
+  return (
+    <div className="app">
+      {clips ? (
+        <>
+          <Toolbar
+            fileName={fileName}
+            hasSelection={!!selection}
+            canUndo={historySize > 0}
+            canRedo={futureSize > 0}
+            canSplit={canSplitAt(clips, cursor)}
+            canPaste={clipboard.length > 0}
+            exporting={exporting}
+            onFile={openFile}
+            onAddFile={addFile}
+            onCut={cutSelection}
+            onDelete={deleteSelection}
+            onSplit={splitAtCursor}
+            onCopy={copySelection}
+            onPaste={pasteClipboard}
+            onReverse={() =>
+              selection && applyEdit((cl) => mapReverse(cl, selection.start, selection.end), { clearSelection: false })
+            }
+            onNormalize={() => applyEdit((cl) => normalize(cl), { clearSelection: false })}
+            onGain={(gain) =>
+              applyEdit(
+                (cl) => mapGain(cl, selection?.start ?? 0, selection?.end ?? totalDuration(cl), gain),
+                { clearSelection: false },
+              )
+            }
+            onFadeIn={() =>
+              selection &&
+              applyEdit((cl) => mapFade(cl, selection.start, selection.end, true), { clearSelection: false })
+            }
+            onFadeOut={() =>
+              selection &&
+              applyEdit((cl) => mapFade(cl, selection.start, selection.end, false), { clearSelection: false })
+            }
+            onUndo={undo}
+            onRedo={redo}
+            onExport={doExport}
+          />
+          {error && <div className="error-bar">{error}</div>}
+          <Waveform
+            clips={clips}
+            selection={selection}
+            cursor={cursor}
+            resetKey={loadCount}
+            onSelect={(sel) => {
+              stopPlayback()
+              setSelection(sel)
+              if (sel) setCursor(sel.start)
+            }}
+            onSeek={(t) => {
+              stopPlayback()
+              setCursor(t)
+            }}
+            onMoveClip={(id, newStart) =>
+              applyEdit((cl) => moveClip(cl, id, newStart), { clearSelection: false })
+            }
+          />
+          <TransportBar
+            playing={playing}
+            loop={loop}
+            cursor={cursor}
+            duration={duration}
+            selection={selection}
+            onPlayPause={playPause}
+            onStop={stopToStart}
+            onToggleLoop={() => setLoop((v) => !v)}
+          />
+        </>
+      ) : (
+        <>
+          <header className="landing-header">
+            <h1>Music Edit</h1>
+            <p>브라우저에서 바로 쓰는 간단한 음원 편집기 — 파일은 어디에도 업로드되지 않습니다.</p>
+          </header>
+          {error && <div className="error-bar">{error}</div>}
+          <DropZone onFile={openFile} />
+        </>
+      )}
+    </div>
+  )
+}

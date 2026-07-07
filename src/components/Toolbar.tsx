@@ -1,0 +1,138 @@
+import { useState } from 'react'
+import { DropZone } from './DropZone'
+
+interface Props {
+  fileName: string
+  hasSelection: boolean
+  canUndo: boolean
+  canRedo: boolean
+  canSplit: boolean
+  canPaste: boolean
+  exporting: boolean
+  onFile: (file: File) => void
+  onAddFile: (file: File) => void
+  onCut: () => void
+  onDelete: () => void
+  onSplit: () => void
+  onCopy: () => void
+  onPaste: () => void
+  onGain: (gain: number) => void
+  onFadeIn: () => void
+  onFadeOut: () => void
+  onReverse: () => void
+  onNormalize: () => void
+  onUndo: () => void
+  onRedo: () => void
+  onExport: (format: 'wav' | 'mp3', kbps?: number) => void
+}
+
+export function Toolbar(props: Props) {
+  const [gainDb, setGainDb] = useState(0)
+  const [kbps, setKbps] = useState(192)
+
+  return (
+    <div className="toolbar">
+      <div className="toolbar-group">
+        <DropZone onFile={props.onFile} compact label="열기" title="새 파일 열기 (현재 작업 대체)" />
+        <DropZone onFile={props.onAddFile} compact label="＋ 추가" title="타임라인 끝에 다른 음원 추가" />
+        <span className="file-name" title={props.fileName}>
+          {props.fileName}
+        </span>
+      </div>
+
+      <div className="toolbar-group">
+        <button className="btn" disabled={!props.canUndo} onClick={props.onUndo} title="실행 취소 (⌘Z)">
+          ↩ 취소
+        </button>
+        <button className="btn" disabled={!props.canRedo} onClick={props.onRedo} title="다시 실행 (⇧⌘Z)">
+          ↪ 재실행
+        </button>
+      </div>
+
+      <div className="toolbar-group">
+        <button
+          className="btn"
+          disabled={!props.hasSelection}
+          onClick={props.onCut}
+          title="선택 구간을 잘라내고 빈 공간으로 남김 (Delete)"
+        >
+          ✂ 잘라내기
+        </button>
+        <button
+          className="btn"
+          disabled={!props.hasSelection}
+          onClick={props.onDelete}
+          title="선택 구간을 삭제하고 뒤쪽을 당겨서 이어붙임"
+        >
+          ⌫ 삭제
+        </button>
+        <button className="btn" disabled={!props.canSplit} onClick={props.onSplit} title="커서 위치에서 클립 분할 (⌘E)">
+          ∥ 분할
+        </button>
+        <button className="btn" disabled={!props.hasSelection} onClick={props.onCopy} title="선택 구간 복사 (⌘C)">
+          ⧉ 복사
+        </button>
+        <button className="btn" disabled={!props.canPaste} onClick={props.onPaste} title="커서 위치에 붙여넣기 (⌘V)">
+          ⎘ 붙여넣기
+        </button>
+      </div>
+
+      <div className="toolbar-group">
+        <button className="btn" disabled={!props.hasSelection} onClick={props.onFadeIn} title="선택 구간 페이드 인">
+          ◢ 페이드 인
+        </button>
+        <button className="btn" disabled={!props.hasSelection} onClick={props.onFadeOut} title="선택 구간 페이드 아웃">
+          ◣ 페이드 아웃
+        </button>
+        <button className="btn" disabled={!props.hasSelection} onClick={props.onReverse} title="선택 구간 역재생 (거꾸로 뒤집기)">
+          ⇄ 역재생
+        </button>
+        <button className="btn" onClick={props.onNormalize} title="전체 볼륨을 최대 피크 0dB에 맞춤">
+          ⤒ 정규화
+        </button>
+      </div>
+
+      <div className="toolbar-group">
+        <label className="gain-label">
+          볼륨
+          <input
+            type="range"
+            min={-24}
+            max={24}
+            step={1}
+            value={gainDb}
+            onChange={(e) => setGainDb(Number(e.target.value))}
+          />
+          <span className="gain-value">{gainDb > 0 ? `+${gainDb}` : gainDb} dB</span>
+        </label>
+        <button
+          className="btn"
+          disabled={gainDb === 0}
+          onClick={() => props.onGain(Math.pow(10, gainDb / 20))}
+          title={props.hasSelection ? '선택 구간에 볼륨 적용' : '전체에 볼륨 적용'}
+        >
+          적용{props.hasSelection ? ' (선택)' : ' (전체)'}
+        </button>
+      </div>
+
+      <div className="toolbar-group toolbar-right">
+        <button className="btn btn-primary" disabled={props.exporting} onClick={() => props.onExport('wav')}>
+          WAV 저장
+        </button>
+        <select
+          className="bitrate-select"
+          value={kbps}
+          onChange={(e) => setKbps(Number(e.target.value))}
+          title="MP3 비트레이트"
+        >
+          <option value={128}>128k</option>
+          <option value={192}>192k</option>
+          <option value={320}>320k</option>
+        </select>
+        <button className="btn btn-primary" disabled={props.exporting} onClick={() => props.onExport('mp3', kbps)}>
+          {props.exporting ? '인코딩 중…' : 'MP3 저장'}
+        </button>
+      </div>
+    </div>
+  )
+}
