@@ -26,7 +26,7 @@ import { Toolbar } from './components/Toolbar'
 import { TransportBar } from './components/TransportBar'
 import { VideoPreview } from './components/VideoPreview'
 import { Waveform, type Selection } from './components/Waveform'
-import { hasVideoTrack, muxAudioIntoVideo } from './video/remux'
+import { hasVideoTrack, isUntouchedVideo, muxAudioIntoVideo, reencodeVideoWithClips } from './video/remux'
 
 const MAX_HISTORY = 30
 
@@ -78,7 +78,7 @@ export default function App() {
       try {
         const decoded = await decodeFile(file)
         const isVideo = await hasVideoTrack(file)
-        setClips([makeClip(decoded, 0)])
+        setClips([makeClip(decoded, 0, isVideo ? { start: 0, end: decoded.duration } : undefined)])
         setVideoFile(isVideo ? file : null)
         setBgm(null)
         setFileName(file.name)
@@ -237,7 +237,10 @@ export default function App() {
       // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
       const videoDuration = totalDuration(clips)
       const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
-      const blob = await muxAudioIntoVideo(videoFile, merged)
+      // 영상을 자르거나 재배치하지 않았다면 재인코딩 없이 원본 화질 그대로 mux, 편집했다면 프레임 정밀 재인코딩.
+      const blob = isUntouchedVideo(clips)
+        ? await muxAudioIntoVideo(videoFile, merged)
+        : await reencodeVideoWithClips(videoFile, clips, merged)
       const base = fileName.replace(/\.[^.]+$/, '') || 'video'
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)

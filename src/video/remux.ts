@@ -8,7 +8,12 @@ import {
   EncodedPacketSink,
   EncodedVideoPacketSource,
   AudioBufferSource,
+  VideoSampleSink,
+  VideoSampleSource,
+  VideoSample,
+  QUALITY_HIGH,
 } from 'mediabunny'
+import type { Clip } from '../audio/timeline'
 
 /** 동영상 파일이 (디코딩 가능한) 비디오 트랙을 갖고 있는지 확인한다. */
 export async function hasVideoTrack(file: File): Promise<boolean> {
@@ -52,6 +57,70 @@ export async function muxAudioIntoVideo(videoFile: File, audio: AudioBuffer): Pr
   for await (const packet of sink.packets()) {
     await videoSource.add(packet, first ? { decoderConfig } : undefined)
     first = false
+  }
+
+  await audioSource.add(audio)
+  await output.finalize()
+
+  const buffer = output.target.buffer
+  if (!buffer) throw new Error('내보내기 결과를 생성하지 못했습니다.')
+  return new Blob([buffer], { type: 'video/mp4' })
+}
+
+/** clips가 원본 동영상을 자르거나 재배치하지 않은, 열었을 때 그대로의 단일 클립인지 확인한다. */
+export function isUntouchedVideo(clips: Clip[]): boolean {
+  if (clips.length !== 1) return false
+  const [c] = clips
+  const EPS = 1e-3
+  return (
+    !!c.videoRange &&
+    Math.abs(c.start) < EPS &&
+    Math.abs(c.videoRange.start) < EPS &&
+    Math.abs(c.videoRange.end - c.videoRange.start - c.buffer.duration) < EPS
+  )
+}
+
+/**
+ * clips(잘라내기/삭제/재배치가 반영된 오디오 타임라인)의 videoRange 정보를 이용해,
+ * 원본 동영상에서 필요한 프레임만 디코딩하고 프로젝트 순서대로 다시 인코딩한다.
+ * 오디오는 편집된 오디오로 교체된다. 프레임 정밀 컷을 위해 비디오는 재인코딩된다.
+ */
+export async function reencodeVideoWithClips(videoFile: File, clips: Clip[], audio: AudioBuffer): Promise<Blob> {
+  if (clips.some((c) => !c.videoRange)) {
+    throw new Error(
+      '역재생 등으로 원본 영상과의 연결이 끊어진 구간이 있어 비디오로 내보낼 수 없습니다. 해당 구간을 제거하거나 오디오로만 내보내 주세요.',
+    )
+  }
+
+  const input = new Input({ source: new BlobSource(videoFile), formats: ALL_FORMATS })
+  const videoTrack = await input.getPrimaryVideoTrack()
+  if (!videoTrack) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
+  if (!(await videoTrack.canDecode())) {
+    throw new Error('이 비디오의 코덱은 브라우저에서 지원되지 않습니다.')
+  }
+
+  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+  const videoSource = new VideoSampleSource({ codec: 'avc', bitrate: QUALITY_HIGH })
+  output.addVideoTrack(videoSource)
+
+  const audioSource = new AudioBufferSource({ codec: 'aac', bitrate: 128_000 })
+  output.addAudioTrack(audioSource)
+
+  await output.start()
+
+  const sink = new VideoSampleSink(videoTrack)
+  const sorted = [...clips].sort((a, b) => a.start - b.start)
+  for (const clip of sorted) {
+    const range = clip.videoRange!
+    let outTime = clip.start
+    for await (const sample of sink.samples(range.start, range.end)) {
+      const frame = sample.toVideoFrame()
+      const retimed = new VideoSample(frame, { timestamp: outTime })
+      await videoSource.add(retimed)
+      retimed.close()
+      sample.close()
+      outTime += sample.duration
+    }
   }
 
   await audioSource.add(audio)

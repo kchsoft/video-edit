@@ -1,16 +1,30 @@
 import { applyGain, applyRamp, reverseBuffer, trim } from './edit'
 
+/** 클립의 오디오가 원본 동영상 타임라인의 어느 구간([start, end))에서 왔는지. 비디오 컷 편집(내보내기)에 쓰인다. */
+export interface VideoRange {
+  start: number
+  end: number
+}
+
 /** 타임라인 위에 놓인 오디오 조각. start는 타임라인 상 위치(초). */
 export interface Clip {
   id: number
   buffer: AudioBuffer
   start: number
+  /** 이 클립이 원본 동영상에서 온 경우, 그 안에서의 위치. 역재생 등으로 대응이 깨지면 사라진다. */
+  videoRange?: VideoRange
 }
 
 let nextId = 1
 
-export function makeClip(buffer: AudioBuffer, start: number): Clip {
-  return { id: nextId++, buffer, start }
+export function makeClip(buffer: AudioBuffer, start: number, videoRange?: VideoRange): Clip {
+  return { id: nextId++, buffer, start, videoRange }
+}
+
+/** videoRange를 클립 내 상대 구간 [a, b)만큼 잘라낸 결과로 좁힌다. */
+function sliceVideoRange(videoRange: VideoRange | undefined, a: number, b: number): VideoRange | undefined {
+  if (!videoRange) return undefined
+  return { start: videoRange.start + a, end: videoRange.start + b }
 }
 
 const EPS = 1e-6
@@ -37,8 +51,14 @@ export function cutRange(clips: Clip[], s: number, e: number): Clip[] {
       out.push(clip)
       continue
     }
-    if (s > cs + EPS) out.push(makeClip(trim(clip.buffer, 0, s - cs), cs))
-    if (e < ce - EPS) out.push(makeClip(trim(clip.buffer, e - cs, ce - cs), e))
+    if (s > cs + EPS) {
+      out.push(makeClip(trim(clip.buffer, 0, s - cs), cs, sliceVideoRange(clip.videoRange, 0, s - cs)))
+    }
+    if (e < ce - EPS) {
+      out.push(
+        makeClip(trim(clip.buffer, e - cs, ce - cs), e, sliceVideoRange(clip.videoRange, e - cs, ce - cs)),
+      )
+    }
   }
   return sortClips(out)
 }
@@ -91,7 +111,10 @@ export function splitAt(clips: Clip[], t: number): Clip[] {
       const cs = clip.start
       const ce = clipEnd(clip)
       if (t <= cs + EPS || t >= ce - EPS) return [clip]
-      return [makeClip(trim(clip.buffer, 0, t - cs), cs), makeClip(trim(clip.buffer, t - cs, ce - cs), t)]
+      return [
+        makeClip(trim(clip.buffer, 0, t - cs), cs, sliceVideoRange(clip.videoRange, 0, t - cs)),
+        makeClip(trim(clip.buffer, t - cs, ce - cs), t, sliceVideoRange(clip.videoRange, t - cs, ce - cs)),
+      ]
     }),
   )
 }
@@ -108,7 +131,13 @@ export function copyRange(clips: Clip[], s: number, e: number): Clip[] {
     const is = Math.max(s, clip.start)
     const ie = Math.min(e, clipEnd(clip))
     if (ie - is <= EPS) continue
-    out.push(makeClip(trim(clip.buffer, is - clip.start, ie - clip.start), is - s))
+    out.push(
+      makeClip(
+        trim(clip.buffer, is - clip.start, ie - clip.start),
+        is - s,
+        sliceVideoRange(clip.videoRange, is - clip.start, ie - clip.start),
+      ),
+    )
   }
   return sortClips(out)
 }
@@ -118,7 +147,7 @@ export function insertClips(clips: Clip[], pieces: Clip[], at: number): Clip[] {
   if (pieces.length === 0) return clips
   const span = totalDuration(pieces)
   const shifted = splitAt(clips, at).map((c) => (c.start >= at - EPS ? { ...c, start: c.start + span } : c))
-  const placed = pieces.map((p) => makeClip(p.buffer, at + p.start))
+  const placed = pieces.map((p) => makeClip(p.buffer, at + p.start, p.videoRange))
   return sortClips([...shifted, ...placed])
 }
 
