@@ -12,6 +12,8 @@ interface Props {
   cursor: number
   /** 값이 바뀌면 줌/스크롤을 초기화한다 (새 파일 로드 시). */
   resetKey: number
+  /** 비디오와 연결된 클립의 썸네일. clip.id로 조회한다. */
+  thumbnails?: Map<number, ImageBitmap>
   onSelect: (selection: Selection | null) => void
   onSeek: (seconds: number) => void
   onMoveClip: (id: number, newStart: number) => void
@@ -19,6 +21,7 @@ interface Props {
 
 const RULER_HEIGHT = 22
 const GRIP_HEIGHT = 14
+const THUMB_HEIGHT = 40
 const MAX_PPS = 4000 // 최대 줌: 1초당 픽셀
 const SNAP_PX = 8
 const EDGE_PX = 6 // 선택 가장자리 잡기 허용 범위
@@ -52,7 +55,7 @@ interface View {
   pps: number // 1초당 픽셀 (줌 레벨)
 }
 
-export function Waveform({ clips, selection, cursor, resetKey, onSelect, onSeek, onMoveClip }: Props) {
+export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSelect, onSeek, onMoveClip }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   // null = 전체 파형이 화면에 맞도록 자동 조정
@@ -95,7 +98,9 @@ export function Waveform({ clips, selection, cursor, resetKey, onSelect, onSeek,
     ctx.scale(dpr, dpr)
     ctx.clearRect(0, 0, width, height)
 
-    const waveTop = RULER_HEIGHT + GRIP_HEIGHT
+    const hasVideo = clips.some((c) => c.videoRange)
+    const thumbTop = RULER_HEIGHT + GRIP_HEIGHT
+    const waveTop = thumbTop + (hasVideo ? THUMB_HEIGHT : 0)
     const waveHeight = height - waveTop
     const mid = waveTop + waveHeight / 2
     const timeToX = (t: number) => (t - offset) * pps
@@ -148,6 +153,27 @@ export function Waveform({ clips, selection, cursor, resetKey, onSelect, onSeek,
         ctx.fillRect(gripCenterX + dx - 1.25, gripMidY - 1.25, 2.5, 2.5)
       }
 
+      // 비디오 썸네일 트랙
+      if (hasVideo) {
+        const thumb = thumbnails?.get(clip.id)
+        ctx.fillStyle = '#111'
+        ctx.fillRect(x0, thumbTop, x1 - x0, THUMB_HEIGHT)
+        if (thumb) {
+          const tileW = Math.max(1, (thumb.width / thumb.height) * THUMB_HEIGHT)
+          ctx.save()
+          ctx.beginPath()
+          ctx.rect(Math.max(0, x0), thumbTop, Math.min(width, x1) - Math.max(0, x0), THUMB_HEIGHT)
+          ctx.clip()
+          // 클립 폭만큼 같은 대표 프레임을 반복 타일링해 필름스트립처럼 보여준다.
+          for (let tx = x0; tx < x1; tx += tileW) {
+            ctx.drawImage(thumb, tx, thumbTop, tileW, THUMB_HEIGHT)
+          }
+          ctx.restore()
+        }
+        ctx.strokeStyle = CLIP_BORDER
+        ctx.strokeRect(x0 + 0.5, thumbTop + 0.5, x1 - x0 - 1, THUMB_HEIGHT - 1)
+      }
+
       // 파형 피크
       const data = clip.buffer.getChannelData(0)
       const data2 = clip.buffer.numberOfChannels > 1 ? clip.buffer.getChannelData(1) : null
@@ -190,7 +216,7 @@ export function Waveform({ clips, selection, cursor, resetKey, onSelect, onSeek,
     const cursorX = timeToX(cursor)
     ctx.fillStyle = CURSOR_COLOR
     ctx.fillRect(cursorX - 0.5, RULER_HEIGHT, 1.5, height - RULER_HEIGHT)
-  }, [clips, selection, cursor, view, dragClip])
+  }, [clips, selection, cursor, view, dragClip, thumbnails])
 
   useEffect(() => {
     draw()

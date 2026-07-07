@@ -27,6 +27,7 @@ import { TransportBar } from './components/TransportBar'
 import { VideoPreview } from './components/VideoPreview'
 import { Waveform, type Selection } from './components/Waveform'
 import { hasSameSpec, hasVideoTrack, isUntouchedVideo, muxAudioIntoVideo, reencodeVideoWithClips } from './video/remux'
+import { extractThumbnail } from './video/thumbnails'
 
 const MAX_HISTORY = 30
 
@@ -34,6 +35,7 @@ export default function App() {
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [fileName, setFileName] = useState('')
   const [videoFiles, setVideoFiles] = useState<File[]>([])
+  const [thumbnails, setThumbnails] = useState<Map<number, ImageBitmap>>(new Map())
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -291,6 +293,28 @@ export default function App() {
     setCursor(at + span)
   }, [clipboard, cursor, applyEdit])
 
+  // 비디오와 연결된 클립마다 썸네일을 하나씩 추출해 파형 위 클립 그립 바에 표시한다.
+  useEffect(() => {
+    if (!clips) return
+    const targets = clips.filter((c) => c.videoRange && !thumbnails.has(c.id))
+    if (targets.length === 0) return
+    let cancelled = false
+    void (async () => {
+      for (const clip of targets) {
+        const range = clip.videoRange!
+        const file = videoFiles[range.fileIndex]
+        if (!file) continue
+        const at = (range.start + range.end) / 2
+        const bitmap = await extractThumbnail(file, at).catch(() => null)
+        if (cancelled || !bitmap) continue
+        setThumbnails((prev) => new Map(prev).set(clip.id, bitmap))
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [clips, videoFiles, thumbnails])
+
   // 키보드 단축키
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -375,6 +399,7 @@ export default function App() {
             selection={selection}
             cursor={cursor}
             resetKey={loadCount}
+            thumbnails={thumbnails}
             onSelect={(sel) => {
               stopPlayback()
               setSelection(sel)
