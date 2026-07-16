@@ -1,6 +1,6 @@
-# Music Edit
+# Video Edit
 
-브라우저에서 동작하는 간단한 음원 편집기. 모든 처리가 로컬에서 이루어지며 파일은 어디에도 업로드되지 않습니다.
+브라우저에서 동작하는 로컬 음원·영상 편집기. 모든 처리가 로컬에서 이루어지며 파일은 어디에도 업로드되지 않습니다.
 
 ## 기능
 
@@ -35,7 +35,7 @@
 
 ```bash
 npm install
-npm run dev     # http://localhost:5173
+npm run dev     # http://localhost:5173/video-edit/
 npm run build   # 프로덕션 빌드 (dist/)
 ```
 
