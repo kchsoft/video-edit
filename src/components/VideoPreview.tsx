@@ -4,6 +4,7 @@ import type { ProjectSpec } from '../video/remux'
 import type { ProjectBackground } from '../store/projectStore'
 import { toCssFilter } from '../video/color'
 import { subtitleCss, subtitlesAt, type Subtitle } from '../video/subtitle'
+import type { ImageOverlay } from '../video/imageOverlay'
 
 interface Props {
   /** 비디오 소스. 없으면 배경(색/이미지)만 그리는 가사 영상 스테이지가 된다. */
@@ -19,6 +20,9 @@ interface Props {
   onSelectSubtitle: (id: number | null) => void
   /** 프리뷰에서 자막 드래그 → 9구역 기준 오프셋(%) 미세조정 */
   onSubtitleOffset: (id: number, offsetX: number, offsetY: number) => void
+  images: ImageOverlay[]
+  /** 프리뷰에서 이미지 드래그 → 중심 위치(%) 이동 */
+  onImageMove: (id: number, x: number, y: number) => void
 }
 
 /** 비디오/배경 프리뷰. 소리는 항상 WebAudio 재생 엔진(Player)이 담당하므로 muted로 화면만 동기화한다. */
@@ -33,9 +37,12 @@ export function VideoPreview({
   selectedSubtitleId,
   onSelectSubtitle,
   onSubtitleOffset,
+  images,
+  onImageMove,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const bgVideoRef = useRef<HTMLVideoElement>(null)
   const [url, setUrl] = useState('')
   const [bgUrl, setBgUrl] = useState('')
   const [containerSize, setContainerSize] = useState({ width: 1, height: 1 })
@@ -63,16 +70,17 @@ export function VideoPreview({
   }, [background])
 
   useEffect(() => {
-    const video = videoRef.current
-    if (!video) return
-    if (Math.abs(video.currentTime - cursor) > 0.1) video.currentTime = cursor
+    for (const video of [videoRef.current, bgVideoRef.current]) {
+      if (video && Math.abs(video.currentTime - cursor) > 0.1) video.currentTime = cursor
+    }
   }, [cursor])
 
   useEffect(() => {
-    const video = videoRef.current
-    if (!video) return
-    if (playing) void video.play()
-    else video.pause()
+    for (const video of [videoRef.current, bgVideoRef.current]) {
+      if (!video) continue
+      if (playing) void video.play()
+      else video.pause()
+    }
   }, [playing, url])
 
   useEffect(() => {
@@ -92,6 +100,38 @@ export function VideoPreview({
   const rotated90 = rotation === 90 || rotation === 270
   const videoBoxWidth = rotated90 ? containerSize.height : containerSize.width
   const videoBoxHeight = rotated90 ? containerSize.width : containerSize.height
+
+  // 이미지 오버레이 objectURL — images 변경 시 재생성/해제
+  const [imageUrls, setImageUrls] = useState<Map<number, string>>(new Map())
+  useEffect(() => {
+    const urls = new Map<number, string>()
+    for (const img of images) urls.set(img.id, URL.createObjectURL(img.file))
+    setImageUrls(urls)
+    return () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url)
+    }
+  }, [images])
+
+  const handleImagePointerDown = (e: React.PointerEvent, img: ImageOverlay) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const startX = e.clientX
+    const startY = e.clientY
+    const { width, height } = containerSize
+    const origX = img.x
+    const origY = img.y
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ((ev.clientX - startX) / width) * 100
+      const dy = ((ev.clientY - startY) / height) * 100
+      onImageMove(img.id, Math.round((origX + dx) * 10) / 10, Math.round((origY + dy) * 10) / 10)
+    }
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', handleUp)
+    }
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', handleUp)
+  }
 
   const activeSubtitles = subtitlesAt(subtitles, cursor)
 
@@ -127,6 +167,20 @@ export function VideoPreview({
           background: background?.type === 'color' ? background.color : '#000',
         }}
       >
+        {file && url && fit === 'blur' && (
+          <video
+            ref={bgVideoRef}
+            src={url}
+            muted
+            playsInline
+            className="preview-blur-bg"
+            style={{
+              width: `${videoBoxWidth}px`,
+              height: `${videoBoxHeight}px`,
+              transform: `translate(-50%, -50%) rotate(${rotation}deg) scale(1.4)`,
+            }}
+          />
+        )}
         {file && url && (
           <video
             ref={videoRef}
@@ -136,7 +190,7 @@ export function VideoPreview({
             style={{
               width: `${videoBoxWidth}px`,
               height: `${videoBoxHeight}px`,
-              objectFit: fit,
+              objectFit: fit === 'cover' ? 'cover' : 'contain',
               transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
               filter: p ? toCssFilter(p.color) : 'none',
             }}
@@ -144,6 +198,24 @@ export function VideoPreview({
         )}
         {!file && bgUrl && background?.type === 'image' && (
           <img className="preview-bg-image" src={bgUrl} alt="" style={{ objectFit: background.fit }} />
+        )}
+        {images.map((img) =>
+          imageUrls.get(img.id) ? (
+            <img
+              key={img.id}
+              className="preview-image-overlay"
+              src={imageUrls.get(img.id)}
+              alt=""
+              title="드래그해서 위치 조정"
+              style={{
+                left: `${img.x}%`,
+                top: `${img.y}%`,
+                width: `${img.width}%`,
+                opacity: img.opacity,
+              }}
+              onPointerDown={(e) => handleImagePointerDown(e, img)}
+            />
+          ) : null,
         )}
         {activeSubtitles.map((sub) => (
           <div

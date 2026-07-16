@@ -21,6 +21,7 @@ import {
   totalDuration,
   type Clip,
   type ClipProps,
+  type Transition,
 } from '../audio/timeline'
 import { encodeWav } from '../audio/encodeWav'
 import { encodeMp3 } from '../audio/encodeMp3'
@@ -38,13 +39,16 @@ import {
   muxAudioIntoVideo,
   reencodeVideoWithClips,
   renderBackgroundVideo,
+  type ExportControl,
   type ProjectSpec,
 } from '../video/remux'
 import { extractThumbnail } from '../video/thumbnails'
 import { makeSubtitle, type Subtitle, type SubtitleStyle } from '../video/subtitle'
 import { LyricsPanel } from './LyricsPanel'
+import { ExportDialog, type VideoAspect } from './ExportDialog'
+import { makeImageOverlay, type ImageOverlay } from '../video/imageOverlay'
 import { timeStretch } from '../audio/timestretch'
-import { Button, Select, ThemeToggle, useToast } from '../ui'
+import { Button, ThemeToggle, useToast } from '../ui'
 import { loadProject, saveProject, type ProjectBackground, type ProjectSnapshot } from '../store/projectStore'
 
 const MAX_HISTORY = 30
@@ -71,9 +75,11 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
   const [subtitles, setSubtitles] = useState<Subtitle[]>([])
   const [selectedSubtitleId, setSelectedSubtitleId] = useState<number | null>(null)
   const [background, setBackground] = useState<ProjectBackground | null>(null)
+  const [images, setImages] = useState<ImageOverlay[]>([])
   const [lyricsMode, setLyricsMode] = useState(false)
-  const [crossfade, setCrossfade] = useState(false)
-  const [kbps, setKbps] = useState(192)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportProgress, setExportProgress] = useState(0)
+  const exportSignalRef = useRef<{ cancelled: boolean } | null>(null)
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -132,7 +138,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         setBgm(null)
         setSubtitles([])
         setBackground(null)
-        setCrossfade(false)
+        setImages([])
         setProjectName(file.name.replace(/\.[^.]+$/, ''))
         setLoadCount((n) => n + 1)
         setSelection(null)
@@ -231,6 +237,18 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     if (id !== null) setSelectedClipId(null)
   }, [])
 
+  const addImage = useCallback((file: File) => {
+    setImages((prev) => [...prev, makeImageOverlay(file)])
+  }, [])
+
+  const updateImage = useCallback((id: number, partial: Partial<ImageOverlay>) => {
+    setImages((prev) => prev.map((img) => (img.id === id ? { ...img, ...partial } : img)))
+  }, [])
+
+  const removeImage = useCallback((id: number) => {
+    setImages((prev) => prev.filter((img) => img.id !== id))
+  }, [])
+
   /** 가사 모드 완료: 찍힌 줄들을 자막으로 일괄 생성 */
   const completeLyrics = useCallback(
     (lines: { text: string; start: number; end: number }[]) => {
@@ -257,6 +275,16 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       setCursor((c) => Math.min(c, totalDuration(next)))
     },
     [clips, stopPlayback],
+  )
+
+  /** 클립 경계 전환 설정 (undo 가능) */
+  const setClipTransition = useCallback(
+    (id: number, transition: Transition | null) => {
+      applyEdit((cl) => cl.map((c) => (c.id === id ? { ...c, outTransition: transition ?? undefined } : c)), {
+        clearSelection: false,
+      })
+    },
+    [applyEdit],
   )
 
   // 색보정 등 라이브 드래그: 히스토리 없이 갱신하고, 드래그를 놓을 때(commit) 시작 시점 스냅샷을 기록한다.
@@ -369,6 +397,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         a.download = `${base}-edited.${format}`
         a.click()
         setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+        setExportOpen(false)
         toast('내보내기 완료! 파일이 다운로드됐어요.')
       } catch {
         setError('내보내기에 실패했습니다.')
@@ -379,60 +408,95 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     [clips, projectName, withBgm, toast],
   )
 
-  const doExportVideo = useCallback(async () => {
-    if (!clips || clips.length === 0) {
-      setError('내보낼 내용이 없습니다.')
-      return
-    }
-    setExporting(true)
-    setError('')
-    try {
-      await new Promise((r) => setTimeout(r, 30))
-      // 오디오 프로젝트: 배경(색/이미지) + 자막으로 가사 영상을 만든다
-      if (videoFiles.length === 0) {
-        const merged = flatten(withBgm(clips))
-        const spec = projectSpec ?? { width: 1920, height: 1080 }
-        const blob = await renderBackgroundVideo(merged, spec, background, subtitles)
-        const base = projectName || 'video'
-        const a = document.createElement('a')
-        a.href = URL.createObjectURL(blob)
-        a.download = `${base}.mp4`
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
-        toast('내보내기 완료! 파일이 다운로드됐어요.')
+  /** 짝수 해상도로 보정 (AVC 제약) */
+  const evenSpec = (w: number, h: number): ProjectSpec => ({
+    width: Math.round(w) - (Math.round(w) % 2),
+    height: Math.round(h) - (Math.round(h) % 2),
+  })
+
+  const runExportVideo = useCallback(
+    async (aspect: VideoAspect, targetHeight: number) => {
+      if (!clips || clips.length === 0) {
+        setError('내보낼 내용이 없습니다.')
         return
       }
-      // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
-      const videoDuration = totalDuration(clips)
-      const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
-      // 스마트 패스스루: 영상을 자르거나 재배치하지 않았고 클립별 속성/자막/크로스페이드도 없고
-      // 프로젝트 규격이 원본과 같으면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 규격 통합 재인코딩.
-      const srcSpec = await getVideoSpec(videoFiles[0])
-      const specMatches =
-        !!projectSpec &&
-        Math.abs(srcSpec.width - projectSpec.width) <= 1 &&
-        Math.abs(srcSpec.height - projectSpec.height) <= 1
-      const blob =
-        isUntouchedVideo(clips) &&
-        clips.every((c) => isDefaultClipProps(c.props)) &&
-        subtitles.length === 0 &&
-        !crossfade &&
-        specMatches
-          ? await muxAudioIntoVideo(videoFiles[0], merged)
-          : await reencodeVideoWithClips(videoFiles, clips, merged, projectSpec!, subtitles, crossfade)
-      const base = projectName || 'video'
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `${base}-edited.mp4`
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
-      toast('내보내기 완료! 파일이 다운로드됐어요.')
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '동영상 내보내기에 실패했습니다.')
-    } finally {
-      setExporting(false)
-    }
-  }, [clips, videoFiles, projectName, withBgm, projectSpec, subtitles, background, crossfade, toast])
+      setExporting(true)
+      setExportProgress(0)
+      setError('')
+      const signal = { cancelled: false }
+      exportSignalRef.current = signal
+      const control: ExportControl = { onProgress: setExportProgress, signal }
+      try {
+        await new Promise((r) => setTimeout(r, 30))
+
+        // 규격 결정: 9:16 선택 시 프로젝트 규격 자체를 세로로 전환하고(프리뷰 반영),
+        // 가로 클립은 흐린 배경 배치로 바꾼다.
+        let base = projectSpec ?? { width: 1920, height: 1080 }
+        let workingClips = clips
+        if (aspect === '9:16' && base.width > base.height) {
+          base = evenSpec((base.height * 9) / 16, base.height)
+          setProjectSpec(base)
+          workingClips = clips.map((c) =>
+            c.videoRange && clipProps(c).fit === 'contain'
+              ? { ...c, props: { ...clipProps(c), fit: 'blur' as const } }
+              : c,
+          )
+          setClips(workingClips)
+        }
+        const scale = targetHeight > 0 ? targetHeight / base.height : 1
+        const exportSpec = evenSpec(base.width * scale, base.height * scale)
+
+        let blob: Blob
+        if (videoFiles.length === 0) {
+          // 오디오 프로젝트: 배경 + 자막 + 이미지로 가사 영상
+          const merged = flatten(withBgm(workingClips))
+          blob = await renderBackgroundVideo(merged, exportSpec, background, { subtitles, images }, control)
+        } else {
+          const srcSpec = await getVideoSpec(videoFiles[0])
+          const specMatches =
+            Math.abs(srcSpec.width - exportSpec.width) <= 1 && Math.abs(srcSpec.height - exportSpec.height) <= 1
+          const passthrough =
+            isUntouchedVideo(workingClips) &&
+            workingClips.every((c) => isDefaultClipProps(c.props) && !c.outTransition) &&
+            subtitles.length === 0 &&
+            images.length === 0 &&
+            specMatches
+          if (passthrough) {
+            const merged = trim(flatten(withBgm(workingClips)), 0, totalDuration(workingClips))
+            blob = await muxAudioIntoVideo(videoFiles[0], merged)
+          } else {
+            blob = await reencodeVideoWithClips(
+              videoFiles,
+              workingClips,
+              bgm?.buffer ?? null,
+              exportSpec,
+              { subtitles, images },
+              control,
+            )
+          }
+        }
+        const base2 = projectName || 'video'
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = `${base2}.mp4`
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+        setExportOpen(false)
+        toast('내보내기 완료! 파일이 다운로드됐어요.')
+      } catch (e) {
+        if (e instanceof DOMException && e.name === 'AbortError') {
+          toast('내보내기를 취소했어요.')
+        } else {
+          setError(e instanceof Error ? e.message : '동영상 내보내기에 실패했습니다.')
+          setExportOpen(false)
+        }
+      } finally {
+        setExporting(false)
+        exportSignalRef.current = null
+      }
+    },
+    [clips, videoFiles, projectName, withBgm, projectSpec, subtitles, images, background, bgm, toast],
+  )
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -497,9 +561,9 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         const snap = await loadProject(projectId)
         setProjectName(snap.name)
         setProjectSpec(snap.spec)
-        setCrossfade(snap.crossfade)
         setSubtitles(snap.subtitles)
         setBackground(snap.background)
+        setImages(snap.images)
         setBgm(snap.bgm)
         setVideoFiles(snap.videoFiles)
         setClips(snap.clips.length > 0 ? snap.clips : null)
@@ -534,8 +598,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
           const snapshot: ProjectSnapshot = {
             name: projectName,
             spec: projectSpec,
-            crossfade,
             subtitles,
+            images,
             background,
             bgm,
             clips: clips ?? [],
@@ -550,7 +614,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       })()
     }, 1200)
     return () => window.clearTimeout(saveTimerRef.current)
-  }, [clips, subtitles, background, bgm, crossfade, projectSpec, projectName, videoFiles, loading, projectId, makeThumbBlob])
+  }, [clips, subtitles, images, background, bgm, projectSpec, projectName, videoFiles, loading, projectId, makeThumbBlob])
 
   // 키보드 단축키
   useEffect(() => {
@@ -592,7 +656,10 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
   const selectedClip = clips?.find((c) => c.id === selectedClipId) ?? null
   const selectedSubtitle = subtitles.find((o) => o.id === selectedSubtitleId) ?? null
   const activeClip = clips?.find((c) => cursor >= c.start && cursor < clipEnd(c)) ?? null
-  const canExportMp4 = videoFiles.length > 0 || subtitles.length > 0 || background !== null
+  const canExportMp4 = videoFiles.length > 0 || subtitles.length > 0 || background !== null || images.length > 0
+  const clipHasAdjacentNext = selectedClip
+    ? (clips ?? []).some((c) => Math.abs(c.start - clipEnd(selectedClip)) < 1e-3)
+    : false
 
   return (
     <div className="app">
@@ -626,21 +693,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         <div className="header-right">
           {clips && (
             <div className="header-actions">
-              {canExportMp4 && (
-                <Button variant="primary" disabled={exporting} onClick={doExportVideo} title="편집 결과를 mp4로 저장">
-                  {exporting ? '내보내는 중…' : 'MP4 저장'}
-                </Button>
-              )}
-              <Button variant="primary" disabled={exporting} onClick={() => doExport('wav')}>
-                WAV
-              </Button>
-              <Select value={kbps} onChange={(e) => setKbps(Number(e.target.value))} title="MP3 비트레이트">
-                <option value={128}>128k</option>
-                <option value={192}>192k</option>
-                <option value={320}>320k</option>
-              </Select>
-              <Button variant="primary" disabled={exporting} onClick={() => doExport('mp3', kbps)}>
-                MP3
+              <Button variant="primary" disabled={exporting} onClick={() => setExportOpen(true)}>
+                {exporting ? '내보내는 중…' : '내보내기'}
               </Button>
             </div>
           )}
@@ -665,6 +719,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
                 selectedSubtitleId={selectedSubtitleId}
                 onSelectSubtitle={selectSubtitle}
                 onSubtitleOffset={(id, offsetX, offsetY) => updateSubtitleStyle(id, { offsetX, offsetY })}
+                images={images}
+                onImageMove={(id, x, y) => updateImage(id, { x, y })}
               />
             </div>
             {lyricsMode ? (
@@ -701,12 +757,16 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
                 onStartLyrics={() => setLyricsMode(true)}
                 background={background}
                 onBackgroundChange={setBackground}
+                images={images}
+                onAddImage={addImage}
+                onUpdateImage={updateImage}
+                onRemoveImage={removeImage}
+                clipHasAdjacentNext={clipHasAdjacentNext}
+                onTransitionChange={setClipTransition}
                 bgmFileName={bgm?.fileName ?? null}
                 onLoadBgm={loadBgm}
                 onBgmGain={applyBgmGain}
                 onRemoveBgm={removeBgm}
-                crossfade={crossfade}
-                onCrossfadeChange={setCrossfade}
               />
             )}
           </div>
@@ -779,6 +839,19 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
             onPlayPause={playPause}
             onStop={stopToStart}
             onToggleLoop={() => setLoop((v) => !v)}
+          />
+          <ExportDialog
+            open={exportOpen || exporting}
+            onClose={() => setExportOpen(false)}
+            canMp4={canExportMp4}
+            spec={projectSpec}
+            exporting={exporting}
+            progress={exportProgress}
+            onExportVideo={(aspect, height) => void runExportVideo(aspect, height)}
+            onExportAudio={(format, kbps) => void doExport(format, kbps)}
+            onCancelExport={() => {
+              if (exportSignalRef.current) exportSignalRef.current.cancelled = true
+            }}
           />
         </>
       ) : (

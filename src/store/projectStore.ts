@@ -1,9 +1,10 @@
 import { unzipSync, zipSync } from 'fflate'
-import { makeClip, type Clip, type ClipProps, type VideoRange } from '../audio/timeline'
+import { clipEnd, makeClip, type Clip, type ClipProps, type Transition, type VideoRange } from '../audio/timeline'
 import { encodeWav } from '../audio/encodeWav'
 import { getAudioContext } from '../audio/decode'
 import type { ProjectSpec } from '../video/remux'
 import { makeSubtitle, type Subtitle, type SubtitleStyle } from '../video/subtitle'
+import { makeImageOverlay, type ImageOverlay } from '../video/imageOverlay'
 
 /**
  * 프로젝트 저장소 (OPFS).
@@ -32,8 +33,8 @@ export type ProjectBackground =
 export interface ProjectSnapshot {
   name: string
   spec: ProjectSpec | null
-  crossfade: boolean
   subtitles: Subtitle[]
+  images: ImageOverlay[]
   background: ProjectBackground | null
   bgm: { buffer: AudioBuffer; fileName: string } | null
   clips: Clip[]
@@ -50,17 +51,20 @@ export interface ProjectListItem {
 }
 
 interface MetaJson {
-  version: 1 | 2
+  version: 1 | 2 | 3
   name: string
   updatedAt: number
   spec: ProjectSpec | null
-  crossfade: boolean
+  /** v2까지의 전역 크로스페이드 — v3에서 클립별 outTransition으로 이관 */
+  crossfade?: boolean
   /** v1 시절 자막(스타일 없음). v2부터는 subtitles 사용 */
   overlays?: { text: string; start: number; end: number }[]
   subtitles?: { text: string; start: number; end: number; style: SubtitleStyle }[]
+  /** v3: 이미지 오버레이 배치 (파일은 image-{n}) */
+  images?: { x: number; y: number; width: number; opacity: number }[]
   background?: { type: 'color'; color: string } | { type: 'image'; fit: 'cover' | 'contain' } | null
   bgm: { fileName: string } | null
-  clips: { start: number; videoRange?: VideoRange; props?: ClipProps; audioKey: string }[]
+  clips: { start: number; videoRange?: VideoRange; props?: ClipProps; outTransition?: Transition; audioKey: string }[]
   videoFiles: { name: string; type: string }[]
 }
 
@@ -132,7 +136,13 @@ export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blo
         await writeFile(dir, `audio-${key}.wav`, encodeWav(clip.buffer))
         bufferKeys.set(clip.buffer, key)
       }
-      clipEntries.push({ start: clip.start, videoRange: clip.videoRange, props: clip.props, audioKey: key })
+      clipEntries.push({
+        start: clip.start,
+        videoRange: clip.videoRange,
+        props: clip.props,
+        outTransition: clip.outTransition,
+        audioKey: key,
+      })
     }
 
     if (snap.bgm) {
@@ -146,6 +156,13 @@ export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blo
 
     if (thumb) await writeFile(dir, 'thumb.png', thumb)
 
+    for (let i = 0; i < snap.images.length; i++) {
+      const img = snap.images[i].file
+      if (persistedFiles.has(img) && (await exists(dir, `image-${i}`))) continue
+      await writeFile(dir, `image-${i}`, img)
+      persistedFiles.add(img)
+    }
+
     if (snap.background?.type === 'image') {
       const bg = snap.background.file
       if (!persistedFiles.has(bg) || !(await exists(dir, 'bg-image'))) {
@@ -155,12 +172,12 @@ export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blo
     }
 
     const meta: MetaJson = {
-      version: 2,
+      version: 3,
       name: snap.name,
       updatedAt: Date.now(),
       spec: snap.spec,
-      crossfade: snap.crossfade,
       subtitles: snap.subtitles.map((s) => ({ text: s.text, start: s.start, end: s.end, style: s.style })),
+      images: snap.images.map((i) => ({ x: i.x, y: i.y, width: i.width, opacity: i.opacity })),
       background:
         snap.background?.type === 'image'
           ? { type: 'image', fit: snap.background.fit }
@@ -207,7 +224,17 @@ export async function loadProject(id: string): Promise<ProjectSnapshot> {
       decoded.set(entry.audioKey, buffer)
       bufferKeys.set(buffer, entry.audioKey)
     }
-    clips.push(makeClip(buffer, entry.start, entry.videoRange, entry.props))
+    clips.push(makeClip(buffer, entry.start, entry.videoRange, entry.props, entry.outTransition))
+  }
+
+  // v2 이하: 전역 크로스페이드를 인접 경계의 디졸브 전환으로 이관
+  if (meta.crossfade) {
+    const sorted = [...clips].sort((a, b) => a.start - b.start)
+    for (let i = 0; i < sorted.length - 1; i++) {
+      if (Math.abs(sorted[i + 1].start - clipEnd(sorted[i])) < 1e-3) {
+        sorted[i].outTransition = { type: 'dissolve', duration: 0.5 }
+      }
+    }
   }
 
   let bgm: ProjectSnapshot['bgm'] = null
@@ -232,11 +259,19 @@ export async function loadProject(id: string): Promise<ProjectSnapshot> {
     background = { type: 'image', file, fit: meta.background.fit }
   }
 
+  const images: ImageOverlay[] = []
+  for (let i = 0; i < (meta.images?.length ?? 0); i++) {
+    const stored = await readFile(dir, `image-${i}`)
+    const file = new File([stored], `image-${i}`, { type: stored.type })
+    persistedFiles.add(file)
+    images.push({ ...makeImageOverlay(file), ...meta.images![i] })
+  }
+
   return {
     name: meta.name,
     spec: meta.spec,
-    crossfade: meta.crossfade,
     subtitles,
+    images,
     background,
     bgm,
     clips,

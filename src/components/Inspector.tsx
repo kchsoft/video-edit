@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { clipProps, type Clip, type ClipProps } from '../audio/timeline'
+import { clipProps, type Clip, type ClipProps, type Transition, type TransitionType } from '../audio/timeline'
 import type { ProjectSpec } from '../video/remux'
 import {
   loadFont,
@@ -9,6 +9,7 @@ import {
   type SubtitleStyle,
 } from '../video/subtitle'
 import type { ProjectBackground } from '../store/projectStore'
+import type { ImageOverlay } from '../video/imageOverlay'
 import { Button, Select } from '../ui'
 import { DropZone } from './DropZone'
 
@@ -30,12 +31,17 @@ interface Props {
   onStartLyrics: () => void
   background: ProjectBackground | null
   onBackgroundChange: (bg: ProjectBackground | null) => void
+  images: ImageOverlay[]
+  onAddImage: (file: File) => void
+  onUpdateImage: (id: number, partial: Partial<ImageOverlay>) => void
+  onRemoveImage: (id: number) => void
+  /** 선택 클립이 다음 클립과 맞닿아 있어 전환을 설정할 수 있는지 */
+  clipHasAdjacentNext: boolean
+  onTransitionChange: (id: number, transition: Transition | null) => void
   bgmFileName: string | null
   onLoadBgm: (file: File) => void
   onBgmGain: (gain: number) => void
   onRemoveBgm: () => void
-  crossfade: boolean
-  onCrossfadeChange: (value: boolean) => void
 }
 
 function formatTime(seconds: number): string {
@@ -49,6 +55,15 @@ const COLOR_LABELS = [
   ['contrast', '대비'],
   ['saturation', '채도'],
 ] as const
+
+const TRANSITION_LABELS: [TransitionType | '', string][] = [
+  ['', '없음'],
+  ['dissolve', '디졸브 (겹치며 전환)'],
+  ['fade-black', '검정 페이드'],
+  ['fade-white', '흰색 페이드'],
+  ['slide', '밀기'],
+  ['zoom', '줌'],
+]
 
 const POSITIONS: SubtitlePosition[] = [
   'top-left',
@@ -259,10 +274,56 @@ function ClipPanel(props: Props & { clip: Clip }) {
             <Button toggled={p.fit === 'contain'} onClick={() => props.onClipPropsChange(clip.id, { fit: 'contain' }, true)}>
               맞춤
             </Button>
+            <Button
+              toggled={p.fit === 'blur'}
+              onClick={() => props.onClipPropsChange(clip.id, { fit: 'blur' }, true)}
+              title="빈 영역을 흐린 배경으로 채움 (릴스 스타일)"
+            >
+              블러
+            </Button>
             <Button toggled={p.fit === 'cover'} onClick={() => props.onClipPropsChange(clip.id, { fit: 'cover' }, true)}>
               채움
             </Button>
           </div>
+        </div>
+      )}
+
+      {isVideoClip && props.clipHasAdjacentNext && (
+        <div className="inspector-section">
+          <h3 className="inspector-title">다음 클립으로 전환</h3>
+          <Select
+            value={clip.outTransition?.type ?? ''}
+            onChange={(e) => {
+              const type = e.target.value as TransitionType | ''
+              props.onTransitionChange(
+                clip.id,
+                type === '' ? null : { type, duration: clip.outTransition?.duration ?? 0.5 },
+              )
+            }}
+          >
+            {TRANSITION_LABELS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </Select>
+          {clip.outTransition && (
+            <label className="inspector-row">
+              <span className="inspector-label">길이</span>
+              <input
+                type="range"
+                min={0.25}
+                max={2}
+                step={0.25}
+                value={clip.outTransition.duration}
+                onChange={(e) =>
+                  props.onTransitionChange(clip.id, { ...clip.outTransition!, duration: Number(e.target.value) })
+                }
+              />
+              <span className="inspector-value">{clip.outTransition.duration}s</span>
+            </label>
+          )}
+          <p className="inspector-hint">소리도 같은 구간에서 자연스럽게 섞여요.</p>
         </div>
       )}
     </>
@@ -274,6 +335,7 @@ function ProjectPanel(props: Props) {
   const [bgmGainDb, setBgmGainDb] = useState(0)
   const [subtitleText, setSubtitleText] = useState('')
   const bgImageRef = useRef<HTMLInputElement>(null)
+  const imageInputRef = useRef<HTMLInputElement>(null)
 
   return (
     <>
@@ -413,14 +475,62 @@ function ProjectPanel(props: Props) {
         )}
       </div>
 
-      {props.hasVideo && (
-        <div className="inspector-section">
-          <h3 className="inspector-title">전환</h3>
-          <label className="inspector-row" title="인접한 클립 사이 경계를 크로스페이드로 자연스럽게 전환(고정 0.5초)">
-            <input type="checkbox" checked={props.crossfade} onChange={(e) => props.onCrossfadeChange(e.target.checked)} />
-            클립 경계 크로스페이드
-          </label>
+      <div className="inspector-section">
+        <h3 className="inspector-title">이미지 / 로고</h3>
+        <div className="inspector-row">
+          <Button onClick={() => imageInputRef.current?.click()} title="영상 전체에 표시될 로고/이미지 추가">
+            ＋ 이미지 추가
+          </Button>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            data-role="overlay-image"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              if (file) props.onAddImage(file)
+              e.target.value = ''
+            }}
+          />
         </div>
+        {props.images.map((img) => (
+          <div key={img.id} className="inspector-image-item">
+            <label className="inspector-row">
+              <span className="inspector-label">크기</span>
+              <input
+                type="range"
+                min={4}
+                max={60}
+                step={1}
+                value={img.width}
+                onChange={(e) => props.onUpdateImage(img.id, { width: Number(e.target.value) })}
+              />
+              <span className="inspector-value">{img.width}%</span>
+            </label>
+            <div className="inspector-row">
+              <span className="inspector-label">투명도</span>
+              <input
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={img.opacity}
+                onChange={(e) => props.onUpdateImage(img.id, { opacity: Number(e.target.value) })}
+              />
+              <Button onClick={() => props.onRemoveImage(img.id)} title="이미지 제거">
+                ✕
+              </Button>
+            </div>
+          </div>
+        ))}
+        {props.images.length > 0 && <p className="inspector-hint">프리뷰에서 이미지를 끌어 위치를 옮길 수 있어요.</p>}
+      </div>
+
+      {props.hasVideo && (
+        <p className="inspector-hint">
+          클립 사이 전환 효과는 앞 클립을 선택하면 설정할 수 있어요.
+        </p>
       )}
     </>
   )

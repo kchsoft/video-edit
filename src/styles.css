@@ -275,6 +275,123 @@ body {
   width: 100%;
 }
 
+/* ── 이미지 오버레이 / 블러 프리뷰 ── */
+
+.preview-image-overlay {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  cursor: grab;
+  user-select: none;
+  max-width: none;
+}
+
+.preview-blur-bg {
+  filter: blur(14px) brightness(0.8);
+  object-fit: cover;
+}
+
+.inspector-image-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+/* ── 내보내기 다이얼로그 ── */
+
+.export-question {
+  font-size: 13px;
+  color: var(--text-2);
+  margin-bottom: 10px;
+}
+
+.export-presets {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.export-preset {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 10px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.export-preset:hover {
+  border-color: var(--border-hover);
+}
+
+.export-preset-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.export-preset-icon {
+  font-size: 20px;
+  color: var(--accent);
+}
+
+.export-preset-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.export-preset-desc {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.export-options {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+/* ── 진행률 ── */
+
+.export-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 300px;
+}
+
+.progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.2s;
+}
+
+.export-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
 .mode-tabs {
   display: flex;
   gap: 4px;

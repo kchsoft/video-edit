@@ -9,6 +9,15 @@ export interface VideoRange {
   fileIndex: number
 }
 
+/** 클립 경계 전환 효과. 왼쪽 클립의 outTransition으로 저장된다. */
+export type TransitionType = 'dissolve' | 'fade-black' | 'fade-white' | 'slide' | 'zoom'
+
+export interface Transition {
+  type: TransitionType
+  /** 초 (0.25~2) */
+  duration: number
+}
+
 /** 클립별 표시/재생 속성. 잘라내거나 분할해도 조각들이 그대로 물려받는다. */
 export interface ClipProps {
   color: ColorAdjust
@@ -16,8 +25,8 @@ export interface ClipProps {
    *  videoRange는 원본(1x) 초 단위 그대로라 내보내기 때 이 값으로 프레임 타이밍을 환산한다. */
   speed: number
   rotation: 0 | 90 | 180 | 270
-  /** 프로젝트 규격에 맞출 때의 배치: contain=맞춤(레터박스), cover=채움(크롭) */
-  fit: 'contain' | 'cover'
+  /** 프로젝트 규격에 맞출 때의 배치: contain=맞춤(검정), blur=맞춤(블러 배경), cover=채움(크롭) */
+  fit: 'contain' | 'cover' | 'blur'
 }
 
 export const DEFAULT_CLIP_PROPS: ClipProps = {
@@ -48,12 +57,20 @@ export interface Clip {
   videoRange?: VideoRange
   /** 클립별 속성(색보정/배속/회전/배치). 없으면 전부 기본값. */
   props?: ClipProps
+  /** 다음 인접 클립으로 넘어가는 전환 효과. 분할/잘라내기 시 원래 끝을 갖는 조각만 물려받는다. */
+  outTransition?: Transition
 }
 
 let nextId = 1
 
-export function makeClip(buffer: AudioBuffer, start: number, videoRange?: VideoRange, props?: ClipProps): Clip {
-  return { id: nextId++, buffer, start, videoRange, props }
+export function makeClip(
+  buffer: AudioBuffer,
+  start: number,
+  videoRange?: VideoRange,
+  props?: ClipProps,
+  outTransition?: Transition,
+): Clip {
+  return { id: nextId++, buffer, start, videoRange, props, outTransition }
 }
 
 /** videoRange를 클립 내 상대 구간 [a, b)만큼 잘라낸 결과로 좁힌다. */
@@ -91,7 +108,7 @@ export function cutRange(clips: Clip[], s: number, e: number): Clip[] {
     }
     if (e < ce - EPS) {
       out.push(
-        makeClip(trim(clip.buffer, e - cs, ce - cs), e, sliceVideoRange(clip.videoRange, e - cs, ce - cs), clip.props),
+        makeClip(trim(clip.buffer, e - cs, ce - cs), e, sliceVideoRange(clip.videoRange, e - cs, ce - cs), clip.props, clip.outTransition),
       )
     }
   }
@@ -148,7 +165,7 @@ export function splitAt(clips: Clip[], t: number): Clip[] {
       if (t <= cs + EPS || t >= ce - EPS) return [clip]
       return [
         makeClip(trim(clip.buffer, 0, t - cs), cs, sliceVideoRange(clip.videoRange, 0, t - cs), clip.props),
-        makeClip(trim(clip.buffer, t - cs, ce - cs), t, sliceVideoRange(clip.videoRange, t - cs, ce - cs), clip.props),
+        makeClip(trim(clip.buffer, t - cs, ce - cs), t, sliceVideoRange(clip.videoRange, t - cs, ce - cs), clip.props, clip.outTransition),
       ]
     }),
   )
@@ -172,6 +189,7 @@ export function copyRange(clips: Clip[], s: number, e: number): Clip[] {
         is - s,
         sliceVideoRange(clip.videoRange, is - clip.start, ie - clip.start),
         clip.props,
+        ie >= clipEnd(clip) - EPS ? clip.outTransition : undefined,
       ),
     )
   }
@@ -183,7 +201,7 @@ export function insertClips(clips: Clip[], pieces: Clip[], at: number): Clip[] {
   if (pieces.length === 0) return clips
   const span = totalDuration(pieces)
   const shifted = splitAt(clips, at).map((c) => (c.start >= at - EPS ? { ...c, start: c.start + span } : c))
-  const placed = pieces.map((p) => makeClip(p.buffer, at + p.start, p.videoRange, p.props))
+  const placed = pieces.map((p) => makeClip(p.buffer, at + p.start, p.videoRange, p.props, p.outTransition))
   return sortClips([...shifted, ...placed])
 }
 
