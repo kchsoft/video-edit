@@ -26,14 +26,27 @@ const MAX_PPS = 4000 // 최대 줌: 1초당 픽셀
 const SNAP_PX = 8
 const EDGE_PX = 6 // 선택 가장자리 잡기 허용 범위
 
-const WAVE_COLOR = '#4f7cff'
-const CLIP_BG = '#f4f7ff'
-const CLIP_BORDER = '#c5d1ee'
-const GRIP_COLOR = '#4f7cff'
-const GRIP_COLOR_ACTIVE = '#2952cc'
-const SELECTION_FILL = 'rgba(79, 124, 255, 0.16)'
-const SELECTION_EDGE = 'rgba(41, 82, 204, 0.55)'
-const CURSOR_COLOR = '#e5484d'
+/** 캔버스 색은 테마 토큰(tokens.css의 --canvas-*)에서 읽는다. */
+function canvasPalette() {
+  const style = getComputedStyle(document.documentElement)
+  const v = (name: string) => style.getPropertyValue(name).trim()
+  return {
+    rulerBg: v('--canvas-ruler-bg'),
+    rulerTick: v('--canvas-ruler-tick'),
+    rulerText: v('--canvas-ruler-text'),
+    midline: v('--canvas-midline'),
+    clipBg: v('--canvas-clip-bg'),
+    clipBorder: v('--canvas-clip-border'),
+    wave: v('--canvas-wave'),
+    grip: v('--canvas-grip'),
+    gripActive: v('--canvas-grip-active'),
+    gripDots: v('--canvas-grip-dots'),
+    selectionFill: v('--canvas-selection-fill'),
+    selectionEdge: v('--canvas-selection-edge'),
+    cursor: v('--canvas-cursor'),
+    thumbBg: v('--canvas-thumb-bg'),
+  }
+}
 
 function formatTime(seconds: number): string {
   const m = Math.floor(seconds / 60)
@@ -97,6 +110,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
     const ctx = canvas.getContext('2d')!
     ctx.scale(dpr, dpr)
     ctx.clearRect(0, 0, width, height)
+    const pal = canvasPalette()
 
     const hasVideo = clips.some((c) => c.videoRange)
     const thumbTop = RULER_HEIGHT + GRIP_HEIGHT
@@ -106,10 +120,10 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
     const timeToX = (t: number) => (t - offset) * pps
 
     // 시간 눈금
-    ctx.fillStyle = '#f1f3f5'
+    ctx.fillStyle = pal.rulerBg
     ctx.fillRect(0, 0, width, RULER_HEIGHT)
-    ctx.strokeStyle = '#d0d5da'
-    ctx.fillStyle = '#7a828a'
+    ctx.strokeStyle = pal.rulerTick
+    ctx.fillStyle = pal.rulerText
     ctx.font = '10px system-ui, sans-serif'
     ctx.textBaseline = 'middle'
     const visibleDur = width / pps
@@ -125,7 +139,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
     }
 
     // 중앙선 (빈 공간 포함 전체)
-    ctx.fillStyle = 'rgba(0,0,0,0.12)'
+    ctx.fillStyle = pal.midline
     ctx.fillRect(0, mid, width, 1)
 
     // 클립 (드래그 중이면 미리보기 위치 사용)
@@ -137,16 +151,16 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
       if (x1 < 0 || x0 > width) continue
 
       // 클립 몸체 배경 + 테두리
-      ctx.fillStyle = CLIP_BG
+      ctx.fillStyle = pal.clipBg
       ctx.fillRect(x0, waveTop, x1 - x0, waveHeight)
-      ctx.strokeStyle = CLIP_BORDER
+      ctx.strokeStyle = pal.clipBorder
       ctx.strokeRect(x0 + 0.5, waveTop + 0.5, x1 - x0 - 1, waveHeight - 1)
 
       // 그립 바 (이동 핸들)
       const active = dragClip?.id === clip.id
-      ctx.fillStyle = active ? GRIP_COLOR_ACTIVE : GRIP_COLOR
+      ctx.fillStyle = active ? pal.gripActive : pal.grip
       ctx.fillRect(x0, RULER_HEIGHT, x1 - x0, GRIP_HEIGHT)
-      ctx.fillStyle = 'rgba(255,255,255,0.7)'
+      ctx.fillStyle = pal.gripDots
       const gripMidY = RULER_HEIGHT + GRIP_HEIGHT / 2
       const gripCenterX = (Math.max(0, x0) + Math.min(width, x1)) / 2
       for (const dx of [-8, 0, 8]) {
@@ -156,7 +170,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
       // 비디오 썸네일 트랙
       if (hasVideo) {
         const thumb = thumbnails?.get(clip.id)
-        ctx.fillStyle = '#111'
+        ctx.fillStyle = pal.thumbBg
         ctx.fillRect(x0, thumbTop, x1 - x0, THUMB_HEIGHT)
         if (thumb) {
           const tileW = Math.max(1, (thumb.width / thumb.height) * THUMB_HEIGHT)
@@ -170,7 +184,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
           }
           ctx.restore()
         }
-        ctx.strokeStyle = CLIP_BORDER
+        ctx.strokeStyle = pal.clipBorder
         ctx.strokeRect(x0 + 0.5, thumbTop + 0.5, x1 - x0 - 1, THUMB_HEIGHT - 1)
       }
 
@@ -181,7 +195,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
       const amp = (waveHeight / 2) * 0.9
       const xs = Math.max(0, Math.floor(x0))
       const xe = Math.min(width, Math.ceil(x1))
-      ctx.fillStyle = WAVE_COLOR
+      ctx.fillStyle = pal.wave
       for (let x = xs; x < xe; x++) {
         const tA = offset + x / pps - start
         const from = Math.max(0, Math.floor(tA * sr))
@@ -205,16 +219,16 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
     if (selection) {
       const sx0 = timeToX(selection.start)
       const sx1 = timeToX(selection.end)
-      ctx.fillStyle = SELECTION_FILL
+      ctx.fillStyle = pal.selectionFill
       ctx.fillRect(sx0, RULER_HEIGHT, sx1 - sx0, height - RULER_HEIGHT)
-      ctx.fillStyle = SELECTION_EDGE
+      ctx.fillStyle = pal.selectionEdge
       ctx.fillRect(sx0 - 0.5, RULER_HEIGHT, 1, height - RULER_HEIGHT)
       ctx.fillRect(sx1 - 0.5, RULER_HEIGHT, 1, height - RULER_HEIGHT)
     }
 
     // 재생 커서
     const cursorX = timeToX(cursor)
-    ctx.fillStyle = CURSOR_COLOR
+    ctx.fillStyle = pal.cursor
     ctx.fillRect(cursorX - 0.5, RULER_HEIGHT, 1.5, height - RULER_HEIGHT)
   }, [clips, selection, cursor, view, dragClip, thumbnails])
 
@@ -225,6 +239,13 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
   useEffect(() => {
     const observer = new ResizeObserver(draw)
     if (containerRef.current) observer.observe(containerRef.current)
+    return () => observer.disconnect()
+  }, [draw])
+
+  // 테마 전환(data-theme 변경) 시 캔버스 색을 다시 읽어 그린다
+  useEffect(() => {
+    const observer = new MutationObserver(draw)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     return () => observer.disconnect()
   }, [draw])
 

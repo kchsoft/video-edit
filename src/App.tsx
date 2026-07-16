@@ -33,10 +33,12 @@ import { makeOverlay, overlayAt, type TextOverlay } from './video/overlay'
 import { DEFAULT_COLOR, isDefaultColor, type ColorAdjust } from './video/color'
 import { timeStretch } from './audio/timestretch'
 import { LoudnessMatch } from './components/LoudnessMatch'
+import { ThemeToggle, useToast } from './ui'
 
 const MAX_HISTORY = 30
 
 export default function App() {
+  const toast = useToast()
   const [mode, setMode] = useState<'editor' | 'loudness'>('editor')
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [fileName, setFileName] = useState('')
@@ -261,13 +263,14 @@ export default function App() {
         a.download = `${base}-edited.${format}`
         a.click()
         setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+        toast('내보내기 완료! 파일이 다운로드됐어요.')
       } catch {
         setError('내보내기에 실패했습니다.')
       } finally {
         setExporting(false)
       }
     },
-    [clips, fileName, withBgm, speed],
+    [clips, fileName, withBgm, speed, toast],
   )
 
   const doExportVideo = useCallback(async () => {
@@ -298,12 +301,13 @@ export default function App() {
       a.download = `${base}-edited.mp4`
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+      toast('내보내기 완료! 파일이 다운로드됐어요.')
     } catch (e) {
       setError(e instanceof Error ? e.message : '동영상 내보내기에 실패했습니다.')
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFiles, fileName, withBgm, transform, overlays, color, crossfade, speed])
+  }, [clips, videoFiles, fileName, withBgm, transform, overlays, color, crossfade, speed, toast])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -385,19 +389,22 @@ export default function App() {
 
   return (
     <div className="app">
-      <div className="mode-tabs">
-        <button
-          className={`mode-tab${mode === 'editor' ? ' mode-tab-active' : ''}`}
-          onClick={() => setMode('editor')}
-        >
-          편집기
-        </button>
-        <button
-          className={`mode-tab${mode === 'loudness' ? ' mode-tab-active' : ''}`}
-          onClick={() => setMode('loudness')}
-        >
-          볼륨 맞추기
-        </button>
+      <div className="app-header">
+        <div className="mode-tabs">
+          <button
+            className={`mode-tab${mode === 'editor' ? ' mode-tab-active' : ''}`}
+            onClick={() => setMode('editor')}
+          >
+            편집기
+          </button>
+          <button
+            className={`mode-tab${mode === 'loudness' ? ' mode-tab-active' : ''}`}
+            onClick={() => setMode('loudness')}
+          >
+            볼륨 맞추기
+          </button>
+        </div>
+        <ThemeToggle />
       </div>
       {mode === 'loudness' ? (
         <LoudnessMatch />

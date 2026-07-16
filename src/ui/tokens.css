@@ -1,0 +1,109 @@
+/* 디자인 토큰 — 라이트가 기본(:root), 다크는 [data-theme='dark']가 덮어쓴다.
+   브랜딩 확정 시 --accent 계열만 바꾸면 전체가 교체된다. */
+
+:root {
+  color-scheme: light;
+
+  /* 표면 */
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-2: #f1f4f8;
+  --border: #e2e6ea;
+  --border-strong: #d0d5da;
+  --border-hover: #b6bec7;
+
+  /* 텍스트 */
+  --text: #1c2024;
+  --text-2: #4a5158;
+  --text-3: #7a828a;
+  --text-4: #9aa1a8;
+
+  /* 포인트 */
+  --accent: #4f7cff;
+  --accent-hover: #3d68e8;
+  --accent-deep: #2952cc;
+  --accent-contrast: #ffffff;
+  --accent-soft: #eef3ff;
+  --accent-soft-hover: #f5f8ff;
+  --accent-soft-border: #c5d1ee;
+
+  /* 상태 */
+  --danger: #e5484d;
+  --danger-text: #b3261e;
+  --danger-soft: #fdecec;
+  --danger-border: #f5c2c4;
+  --success: #2f9e44;
+
+  /* 형태 */
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --shadow-2: 0 8px 30px rgba(0, 0, 0, 0.18);
+  --backdrop: rgba(15, 18, 22, 0.45);
+
+  /* 타임라인 캔버스 (Waveform이 getComputedStyle로 읽는다) */
+  --canvas-ruler-bg: #f1f3f5;
+  --canvas-ruler-tick: #d0d5da;
+  --canvas-ruler-text: #7a828a;
+  --canvas-midline: rgba(0, 0, 0, 0.12);
+  --canvas-clip-bg: #f4f7ff;
+  --canvas-clip-border: #c5d1ee;
+  --canvas-wave: #4f7cff;
+  --canvas-grip: #4f7cff;
+  --canvas-grip-active: #2952cc;
+  --canvas-grip-dots: rgba(255, 255, 255, 0.7);
+  --canvas-selection-fill: rgba(79, 124, 255, 0.16);
+  --canvas-selection-edge: rgba(41, 82, 204, 0.55);
+  --canvas-cursor: #e5484d;
+  --canvas-thumb-bg: #111111;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #121417;
+  --surface: #1b1e23;
+  --surface-2: #23272d;
+  --border: #2c3138;
+  --border-strong: #3a4048;
+  --border-hover: #4a525c;
+
+  --text: #e8eaed;
+  --text-2: #b7bdc4;
+  --text-3: #8b929a;
+  --text-4: #6d747c;
+
+  --accent: #6a90ff;
+  --accent-hover: #7fa2ff;
+  --accent-deep: #a9bfff;
+  --accent-contrast: #ffffff;
+  --accent-soft: #1e2a4a;
+  --accent-soft-hover: #1a2338;
+  --accent-soft-border: #34477a;
+
+  --danger: #ff6b70;
+  --danger-text: #ffa8a3;
+  --danger-soft: #3a2124;
+  --danger-border: #5c3136;
+  --success: #57c46d;
+
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 8px 30px rgba(0, 0, 0, 0.55);
+  --backdrop: rgba(0, 0, 0, 0.6);
+
+  --canvas-ruler-bg: #1f2329;
+  --canvas-ruler-tick: #3a4048;
+  --canvas-ruler-text: #8b929a;
+  --canvas-midline: rgba(255, 255, 255, 0.14);
+  --canvas-clip-bg: #20263a;
+  --canvas-clip-border: #34477a;
+  --canvas-wave: #6a90ff;
+  --canvas-grip: #4f7cff;
+  --canvas-grip-active: #7fa2ff;
+  --canvas-grip-dots: rgba(255, 255, 255, 0.75);
+  --canvas-selection-fill: rgba(106, 144, 255, 0.2);
+  --canvas-selection-edge: rgba(169, 191, 255, 0.6);
+  --canvas-cursor: #ff6b70;
+  --canvas-thumb-bg: #000000;
+}
