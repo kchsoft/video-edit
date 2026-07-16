@@ -14,9 +14,12 @@ interface Props {
   resetKey: number
   /** 비디오와 연결된 클립의 썸네일. clip.id로 조회한다. */
   thumbnails?: Map<number, ImageBitmap>
+  /** 선택된 클립 (속성 패널과 연동). 강조 테두리로 표시된다. */
+  selectedClipId?: number | null
   onSelect: (selection: Selection | null) => void
   onSeek: (seconds: number) => void
   onMoveClip: (id: number, newStart: number) => void
+  onSelectClip?: (id: number | null) => void
 }
 
 const RULER_HEIGHT = 22
@@ -68,7 +71,7 @@ interface View {
   pps: number // 1초당 픽셀 (줌 레벨)
 }
 
-export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSelect, onSeek, onMoveClip }: Props) {
+export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selectedClipId, onSelect, onSeek, onMoveClip, onSelectClip }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   // null = 전체 파형이 화면에 맞도록 자동 조정
@@ -150,11 +153,14 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
       const x1 = timeToX(start + dur)
       if (x1 < 0 || x0 > width) continue
 
-      // 클립 몸체 배경 + 테두리
+      // 클립 몸체 배경 + 테두리 (선택된 클립은 포인트 색 강조)
+      const isSelected = clip.id === selectedClipId
       ctx.fillStyle = pal.clipBg
       ctx.fillRect(x0, waveTop, x1 - x0, waveHeight)
-      ctx.strokeStyle = pal.clipBorder
+      ctx.strokeStyle = isSelected ? pal.grip : pal.clipBorder
+      ctx.lineWidth = isSelected ? 2 : 1
       ctx.strokeRect(x0 + 0.5, waveTop + 0.5, x1 - x0 - 1, waveHeight - 1)
+      ctx.lineWidth = 1
 
       // 그립 바 (이동 핸들)
       const active = dragClip?.id === clip.id
@@ -230,7 +236,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
     const cursorX = timeToX(cursor)
     ctx.fillStyle = pal.cursor
     ctx.fillRect(cursorX - 0.5, RULER_HEIGHT, 1.5, height - RULER_HEIGHT)
-  }, [clips, selection, cursor, view, dragClip, thumbnails])
+  }, [clips, selection, cursor, view, dragClip, thumbnails, selectedClipId])
 
   useEffect(() => {
     draw()
@@ -345,6 +351,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
     // 2) 그립 바 드래그 → 클립 이동
     const grip = clipAtGrip(e.clientX, e.clientY)
     if (grip) {
+      onSelectClip?.(grip.id)
       const grabOffset = pxToTime(e.clientX) - grip.start
       const dur = grip.buffer.duration
       let moved = false
@@ -385,6 +392,8 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, onSel
       if (!movedEnough(cur)) {
         onSelect(null)
         onSeek(startT)
+        const hit = clips.find((c) => startT >= c.start && startT < clipEnd(c)) ?? null
+        onSelectClip?.(hit ? hit.id : null)
       }
     }
     window.addEventListener('mousemove', handleMove)

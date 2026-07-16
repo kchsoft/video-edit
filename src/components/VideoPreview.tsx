@@ -1,24 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
-import type { VideoTransform } from '../video/transform'
-import { targetDimensions } from '../video/transform'
-import type { ColorAdjust } from '../video/color'
+import { clipProps, type Clip } from '../audio/timeline'
+import type { ProjectSpec } from '../video/remux'
 import { toCssFilter } from '../video/color'
 
 interface Props {
   file: File
   cursor: number
   playing: boolean
-  transform: VideoTransform
+  /** 프리뷰 프레임의 비율을 결정하는 프로젝트 규격 */
+  spec: ProjectSpec | null
+  /** 커서 위치의 클립. 그 클립의 색보정/회전/배치를 프리뷰에 반영한다. */
+  activeClip: Clip | null
   overlayText?: string | null
-  color: ColorAdjust
 }
 
 /** 비디오 프리뷰. 소리는 항상 WebAudio 재생 엔진(Player)이 담당하므로 muted로 화면만 동기화한다. */
-export function VideoPreview({ file, cursor, playing, transform, overlayText, color }: Props) {
+export function VideoPreview({ file, cursor, playing, spec, activeClip, overlayText }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const [url, setUrl] = useState('')
-  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null)
   const [containerSize, setContainerSize] = useState({ width: 1, height: 1 })
 
   // objectURL은 생성과 해제를 같은 effect 안에서 짝지어야 한다(StrictMode의 마운트-정리-재마운트 시
@@ -26,7 +26,6 @@ export function VideoPreview({ file, cursor, playing, transform, overlayText, co
   useEffect(() => {
     const objectUrl = URL.createObjectURL(file)
     setUrl(objectUrl)
-    setNaturalSize(null)
     return () => URL.revokeObjectURL(objectUrl)
   }, [file])
 
@@ -51,11 +50,13 @@ export function VideoPreview({ file, cursor, playing, transform, overlayText, co
     return () => observer.disconnect()
   }, [])
 
-  const target = naturalSize ? targetDimensions(naturalSize.width, naturalSize.height, transform) : null
-  const containerAspect = target ? `${target.width} / ${target.height}` : undefined
+  const p = activeClip ? clipProps(activeClip) : null
+  const rotation = p?.rotation ?? 0
+  const fit = p?.fit ?? 'contain'
+  const containerAspect = spec ? `${spec.width} / ${spec.height}` : undefined
 
-  // 회전된 상태로 컨테이너를 꽉 채우도록, 회전 전 비디오 박스 크기를 컨테이너 기준으로 맞바꿔 계산한다.
-  const rotated90 = transform.rotation === 90 || transform.rotation === 270
+  // 회전된 상태로 컨테이너에 배치되도록, 회전 전 비디오 박스 크기를 컨테이너 기준으로 맞바꿔 계산한다.
+  const rotated90 = rotation === 90 || rotation === 270
   const videoBoxWidth = rotated90 ? containerSize.height : containerSize.width
   const videoBoxHeight = rotated90 ? containerSize.width : containerSize.height
 
@@ -67,15 +68,12 @@ export function VideoPreview({ file, cursor, playing, transform, overlayText, co
           src={url}
           muted
           playsInline
-          onLoadedMetadata={(e) => {
-            const v = e.currentTarget
-            setNaturalSize({ width: v.videoWidth, height: v.videoHeight })
-          }}
           style={{
             width: `${videoBoxWidth}px`,
             height: `${videoBoxHeight}px`,
-            transform: `translate(-50%, -50%) rotate(${transform.rotation}deg)`,
-            filter: toCssFilter(color),
+            objectFit: fit,
+            transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
+            filter: p ? toCssFilter(p.color) : 'none',
           }}
         />
         {overlayText && <div className="video-overlay-text">{overlayText}</div>}

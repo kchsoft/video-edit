@@ -3,10 +3,13 @@ import { applyGain, trim } from './audio/edit'
 import { decodeFile } from './audio/decode'
 import {
   canSplitAt,
+  clipEnd,
+  clipProps,
   copyRange,
   cutRange,
   flatten,
   insertClips,
+  isDefaultClipProps,
   makeClip,
   mapFade,
   mapGain,
@@ -17,23 +20,30 @@ import {
   splitAt,
   totalDuration,
   type Clip,
+  type ClipProps,
 } from './audio/timeline'
 import { encodeWav } from './audio/encodeWav'
 import { encodeMp3 } from './audio/encodeMp3'
 import { Player } from './audio/player'
 import { DropZone } from './components/DropZone'
-import { Toolbar } from './components/Toolbar'
+import { TimelineBar } from './components/TimelineBar'
+import { Inspector } from './components/Inspector'
 import { TransportBar } from './components/TransportBar'
 import { VideoPreview } from './components/VideoPreview'
 import { Waveform, type Selection } from './components/Waveform'
-import { hasSameSpec, hasVideoTrack, isUntouchedVideo, muxAudioIntoVideo, reencodeVideoWithClips } from './video/remux'
+import {
+  getVideoSpec,
+  hasVideoTrack,
+  isUntouchedVideo,
+  muxAudioIntoVideo,
+  reencodeVideoWithClips,
+  type ProjectSpec,
+} from './video/remux'
 import { extractThumbnail } from './video/thumbnails'
-import { DEFAULT_TRANSFORM, isDefaultTransform, type VideoTransform } from './video/transform'
 import { makeOverlay, overlayAt, type TextOverlay } from './video/overlay'
-import { DEFAULT_COLOR, isDefaultColor, type ColorAdjust } from './video/color'
 import { timeStretch } from './audio/timestretch'
 import { LoudnessMatch } from './components/LoudnessMatch'
-import { ThemeToggle, useToast } from './ui'
+import { Button, Select, ThemeToggle, useToast } from './ui'
 
 const MAX_HISTORY = 30
 
@@ -44,11 +54,11 @@ export default function App() {
   const [fileName, setFileName] = useState('')
   const [videoFiles, setVideoFiles] = useState<File[]>([])
   const [thumbnails, setThumbnails] = useState<Map<number, ImageBitmap>>(new Map())
-  const [transform, setTransform] = useState<VideoTransform>(DEFAULT_TRANSFORM)
+  const [projectSpec, setProjectSpec] = useState<ProjectSpec | null>(null)
+  const [selectedClipId, setSelectedClipId] = useState<number | null>(null)
   const [overlays, setOverlays] = useState<TextOverlay[]>([])
-  const [color, setColor] = useState<ColorAdjust>(DEFAULT_COLOR)
   const [crossfade, setCrossfade] = useState(false)
-  const [speed, setSpeed] = useState(1)
+  const [kbps, setKbps] = useState(192)
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -95,12 +105,17 @@ export default function App() {
         const isVideo = await hasVideoTrack(file)
         setClips([makeClip(decoded, 0, isVideo ? { start: 0, end: decoded.duration, fileIndex: 0 } : undefined)])
         setVideoFiles(isVideo ? [file] : [])
+        // 프로젝트 규격은 첫 영상 기준 (짝수 해상도로 보정 — AVC 인코딩 제약)
+        if (isVideo) {
+          const spec = await getVideoSpec(file)
+          setProjectSpec({ width: spec.width - (spec.width % 2), height: spec.height - (spec.height % 2) })
+        } else {
+          setProjectSpec(null)
+        }
+        setSelectedClipId(null)
         setBgm(null)
-        setTransform(DEFAULT_TRANSFORM)
         setOverlays([])
-        setColor(DEFAULT_COLOR)
         setCrossfade(false)
-        setSpeed(1)
         setFileName(file.name)
         setLoadCount((n) => n + 1)
         setSelection(null)
@@ -124,13 +139,6 @@ export default function App() {
       setError('')
       try {
         const isVideo = await hasVideoTrack(file)
-        if (videoFiles.length > 0 && isVideo) {
-          const sameSpec = await hasSameSpec(videoFiles[0], file)
-          if (!sameSpec) {
-            setError('추가하려는 영상의 해상도/코덱이 기존 영상과 달라 이어붙일 수 없습니다.')
-            return
-          }
-        }
         const decoded = await decodeFile(file)
         const at = totalDuration(clips)
         const fileIndex = videoFiles.length > 0 && isVideo ? videoFiles.length : -1
@@ -200,6 +208,54 @@ export default function App() {
     [clips, stopPlayback],
   )
 
+  // 색보정 등 라이브 드래그: 히스토리 없이 갱신하고, 드래그를 놓을 때(commit) 시작 시점 스냅샷을 기록한다.
+  const propsBaseRef = useRef<Clip[] | null>(null)
+  const changeClipProps = useCallback(
+    (id: number, partial: Partial<ClipProps>, commit: boolean) => {
+      setClips((cur) => {
+        if (!cur) return cur
+        if (!propsBaseRef.current) propsBaseRef.current = cur
+        return cur.map((c) => (c.id === id ? { ...c, props: { ...clipProps(c), ...partial } } : c))
+      })
+      if (commit) {
+        const base = propsBaseRef.current
+        propsBaseRef.current = null
+        if (base) {
+          historyRef.current.push(base)
+          if (historyRef.current.length > MAX_HISTORY) historyRef.current.shift()
+          futureRef.current = []
+          setHistorySize(historyRef.current.length)
+          setFutureSize(0)
+        }
+      }
+    },
+    [],
+  )
+
+  /** 클립 배속 변경: 오디오는 즉시 피치 보정 스트레치, 뒤쪽 클립은 길이 변화만큼 리플 이동. */
+  const setClipSpeed = useCallback(
+    (id: number, newSpeed: number) => {
+      applyEdit(
+        (cl) => {
+          const target = cl.find((c) => c.id === id)
+          if (!target) return cl
+          const oldSpeed = clipProps(target).speed
+          if (Math.abs(newSpeed - oldSpeed) < 1e-3) return cl
+          const buffer = timeStretch(target.buffer, newSpeed / oldSpeed)
+          const delta = buffer.duration - target.buffer.duration
+          const oldEnd = clipEnd(target)
+          return cl.map((c) => {
+            if (c.id === id) return { ...c, buffer, props: { ...clipProps(c), speed: newSpeed } }
+            if (c.start >= oldEnd - 1e-6) return { ...c, start: Math.max(0, c.start + delta) }
+            return c
+          })
+        },
+        { clearSelection: false },
+      )
+    },
+    [applyEdit],
+  )
+
   const undo = useCallback(() => {
     if (!clips || historyRef.current.length === 0) return
     stopPlayback()
@@ -254,8 +310,7 @@ export default function App() {
       try {
         // UI가 "인코딩 중" 상태를 그릴 시간을 준다 (인코딩은 메인 스레드에서 동기 실행)
         await new Promise((r) => setTimeout(r, 30))
-        const merged0 = flatten(withBgm(clips))
-        const merged = speed === 1 ? merged0 : timeStretch(merged0, speed)
+        const merged = flatten(withBgm(clips))
         const blob = format === 'wav' ? encodeWav(merged) : encodeMp3(merged, kbps)
         const base = fileName.replace(/\.[^.]+$/, '') || 'audio'
         const a = document.createElement('a')
@@ -270,7 +325,7 @@ export default function App() {
         setExporting(false)
       }
     },
-    [clips, fileName, withBgm, speed, toast],
+    [clips, fileName, withBgm, toast],
   )
 
   const doExportVideo = useCallback(async () => {
@@ -285,16 +340,21 @@ export default function App() {
       // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
       const videoDuration = totalDuration(clips)
       const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
-      // 영상을 자르거나 재배치하지 않았고 회전/크롭/자막/색보정/크로스페이드/배속도 없다면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 재인코딩.
+      // 스마트 패스스루: 영상을 자르거나 재배치하지 않았고 클립별 속성/자막/크로스페이드도 없고
+      // 프로젝트 규격이 원본과 같으면 재인코딩 없이 원본 화질 그대로 mux, 그 외엔 규격 통합 재인코딩.
+      const srcSpec = await getVideoSpec(videoFiles[0])
+      const specMatches =
+        !!projectSpec &&
+        Math.abs(srcSpec.width - projectSpec.width) <= 1 &&
+        Math.abs(srcSpec.height - projectSpec.height) <= 1
       const blob =
         isUntouchedVideo(clips) &&
-        isDefaultTransform(transform) &&
+        clips.every((c) => isDefaultClipProps(c.props)) &&
         overlays.length === 0 &&
-        isDefaultColor(color) &&
         !crossfade &&
-        speed === 1
+        specMatches
           ? await muxAudioIntoVideo(videoFiles[0], merged)
-          : await reencodeVideoWithClips(videoFiles, clips, merged, transform, overlays, color, crossfade, speed)
+          : await reencodeVideoWithClips(videoFiles, clips, merged, projectSpec!, overlays, crossfade)
       const base = fileName.replace(/\.[^.]+$/, '') || 'video'
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -307,7 +367,7 @@ export default function App() {
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFiles, fileName, withBgm, transform, overlays, color, crossfade, speed, toast])
+  }, [clips, videoFiles, fileName, withBgm, projectSpec, overlays, crossfade, toast])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -387,6 +447,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', handler)
   }, [playPause, undo, redo, selection, clipboard, cutSelection, splitAtCursor, copySelection, pasteClipboard])
 
+  const selectedClip = clips?.find((c) => c.id === selectedClipId) ?? null
+  const activeClip = clips?.find((c) => cursor >= c.start && cursor < clipEnd(c)) ?? null
+
   return (
     <div className="app">
       <div className="app-header">
@@ -404,20 +467,74 @@ export default function App() {
             볼륨 맞추기
           </button>
         </div>
-        <ThemeToggle />
+        <div className="header-right">
+          {mode === 'editor' && clips && (
+            <div className="header-actions">
+              {videoFiles.length > 0 && (
+                <Button variant="primary" disabled={exporting} onClick={doExportVideo} title="편집 결과를 mp4로 저장">
+                  {exporting ? '내보내는 중…' : 'MP4 저장'}
+                </Button>
+              )}
+              <Button variant="primary" disabled={exporting} onClick={() => doExport('wav')}>
+                WAV
+              </Button>
+              <Select value={kbps} onChange={(e) => setKbps(Number(e.target.value))} title="MP3 비트레이트">
+                <option value={128}>128k</option>
+                <option value={192}>192k</option>
+                <option value={320}>320k</option>
+              </Select>
+              <Button variant="primary" disabled={exporting} onClick={() => doExport('mp3', kbps)}>
+                MP3
+              </Button>
+            </div>
+          )}
+          <ThemeToggle />
+        </div>
       </div>
       {mode === 'loudness' ? (
         <LoudnessMatch />
       ) : clips ? (
         <>
-          <Toolbar
+          {error && <div className="error-bar">{error}</div>}
+          <div className="editor-main">
+            <div className="editor-stage">
+              {videoFiles[0] ? (
+                <VideoPreview
+                  file={videoFiles[0]}
+                  cursor={cursor}
+                  playing={playing}
+                  spec={projectSpec}
+                  activeClip={activeClip}
+                  overlayText={overlayAt(overlays, cursor)?.text}
+                />
+              ) : (
+                <div className="stage-placeholder">♪ 오디오 프로젝트</div>
+              )}
+            </div>
+            <Inspector
+              clip={selectedClip}
+              spec={projectSpec}
+              hasVideo={videoFiles.length > 0}
+              onClipPropsChange={changeClipProps}
+              onClipSpeedChange={setClipSpeed}
+              bgmFileName={bgm?.fileName ?? null}
+              onLoadBgm={loadBgm}
+              onBgmGain={applyBgmGain}
+              onRemoveBgm={removeBgm}
+              overlays={overlays}
+              onAddOverlay={addOverlay}
+              onRemoveOverlay={removeOverlay}
+              crossfade={crossfade}
+              onCrossfadeChange={setCrossfade}
+            />
+          </div>
+          <TimelineBar
             fileName={fileName}
             hasSelection={!!selection}
             canUndo={historySize > 0}
             canRedo={futureSize > 0}
             canSplit={canSplitAt(clips, cursor)}
             canPaste={clipboard.length > 0}
-            exporting={exporting}
             onFile={openFile}
             onAddFile={addFile}
             onCut={cutSelection}
@@ -445,45 +562,14 @@ export default function App() {
             }
             onUndo={undo}
             onRedo={redo}
-            onExport={doExport}
-            hasVideo={videoFiles.length > 0}
-            onExportVideo={doExportVideo}
-            bgmFileName={bgm?.fileName ?? null}
-            onLoadBgm={loadBgm}
-            onBgmGain={applyBgmGain}
-            onRemoveBgm={removeBgm}
-            transform={transform}
-            onRotate={() =>
-              setTransform((t) => ({ ...t, rotation: ((t.rotation + 90) % 360) as VideoTransform['rotation'] }))
-            }
-            onCropChange={(crop) => setTransform((t) => ({ ...t, crop }))}
-            overlays={overlays}
-            onAddOverlay={addOverlay}
-            onRemoveOverlay={removeOverlay}
-            color={color}
-            onColorChange={setColor}
-            crossfade={crossfade}
-            onCrossfadeChange={setCrossfade}
-            speed={speed}
-            onSpeedChange={setSpeed}
           />
-          {error && <div className="error-bar">{error}</div>}
-          {videoFiles[0] && (
-            <VideoPreview
-              file={videoFiles[0]}
-              cursor={cursor}
-              playing={playing}
-              transform={transform}
-              overlayText={overlayAt(overlays, cursor)?.text}
-              color={color}
-            />
-          )}
           <Waveform
             clips={clips}
             selection={selection}
             cursor={cursor}
             resetKey={loadCount}
             thumbnails={thumbnails}
+            selectedClipId={selectedClipId}
             onSelect={(sel) => {
               stopPlayback()
               setSelection(sel)
@@ -496,6 +582,7 @@ export default function App() {
             onMoveClip={(id, newStart) =>
               applyEdit((cl) => moveClip(cl, id, newStart), { clearSelection: false })
             }
+            onSelectClip={setSelectedClipId}
           />
           <TransportBar
             playing={playing}

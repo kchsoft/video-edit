@@ -27,18 +27,125 @@ body {
   margin: 0 auto;
 }
 
-/* ── 헤더 (모드 탭 + 테마 토글) ─────── */
+/* ── 헤더 (모드 탭 + 내보내기 + 테마 토글) ─────── */
 
 .app-header {
   display: flex;
   align-items: center;
 }
 
-.theme-toggle {
+.header-right {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.theme-toggle {
   min-width: 34px;
   font-size: 15px;
   line-height: 1;
+}
+
+/* ── 편집기 3분할: 스테이지 + 속성 패널 ── */
+
+.editor-main {
+  display: flex;
+  gap: 12px;
+  height: 320px;
+}
+
+.editor-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.stage-placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-4);
+  font-size: 15px;
+}
+
+.inspector {
+  width: 280px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.inspector-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inspector-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.inspector-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.inspector-row input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.inspector-label {
+  min-width: 34px;
+}
+
+.inspector-value {
+  min-width: 40px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.inspector-meta {
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.inspector-hint {
+  font-size: 12px;
+  color: var(--text-4);
+  line-height: 1.5;
+}
+
+.timeline-bar {
+  padding: 8px 10px;
 }
 
 .mode-tabs {
@@ -457,7 +564,9 @@ body {
 
 /* 바깥 스테이지: 고정 높이로 자리를 잡고 그 안에서 목표 비율 박스를 가운데 정렬한다. */
 .video-preview {
-  height: 320px;
+  height: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   justify-content: center;
 }
