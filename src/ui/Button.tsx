@@ -1,7 +1,7 @@
 import { forwardRef, type ButtonHTMLAttributes } from 'react'
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'default' | 'primary' | 'ghost'
+  variant?: 'default' | 'primary' | 'ghost' | 'danger'
   /** 켜짐/꺼짐 상태를 갖는 버튼(루프, 스냅 등)의 켜짐 표시 */
   toggled?: boolean
 }

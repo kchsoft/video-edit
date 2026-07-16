@@ -1,0 +1,287 @@
+import { unzipSync, zipSync } from 'fflate'
+import { makeClip, type Clip, type ClipProps, type VideoRange } from '../audio/timeline'
+import { encodeWav } from '../audio/encodeWav'
+import { getAudioContext } from '../audio/decode'
+import type { ProjectSpec } from '../video/remux'
+import type { TextOverlay } from '../video/overlay'
+
+/**
+ * 프로젝트 저장소 (OPFS).
+ *
+ * projects/{id}/
+ *   meta.json     — 이름/규격/클립 배치/속성 등 편집 상태
+ *   media-{n}     — 원본 동영상 파일 (불변, 한 번만 기록)
+ *   audio-{key}.wav — 클립별 오디오 PCM (16-bit WAV). 파괴적 편집으로 버퍼가 바뀔 때만 새로 기록
+ *   bgm.wav       — BGM 버퍼
+ *   thumb.png     — 홈 카드 썸네일
+ */
+
+// TS 내장 lib에 아직 없는 OPFS 디렉토리 반복자 (Chrome/Safari 최신은 모두 지원)
+declare global {
+  interface FileSystemDirectoryHandle {
+    keys(): AsyncIterableIterator<string>
+    entries(): AsyncIterableIterator<[string, FileSystemHandle]>
+  }
+}
+
+export interface ProjectSnapshot {
+  name: string
+  spec: ProjectSpec | null
+  crossfade: boolean
+  overlays: TextOverlay[]
+  bgm: { buffer: AudioBuffer; fileName: string } | null
+  clips: Clip[]
+  videoFiles: File[]
+}
+
+export interface ProjectListItem {
+  id: string
+  name: string
+  updatedAt: number
+  size: number
+  hasVideo: boolean
+  thumb: Blob | null
+}
+
+interface MetaJson {
+  version: 1
+  name: string
+  updatedAt: number
+  spec: ProjectSpec | null
+  crossfade: boolean
+  overlays: TextOverlay[]
+  bgm: { fileName: string } | null
+  clips: { start: number; videoRange?: VideoRange; props?: ClipProps; audioKey: string }[]
+  videoFiles: { name: string; type: string }[]
+}
+
+// 이 세션에서 이미 OPFS에 기록한 버퍼/파일 추적 — 변경된 것만 다시 쓴다.
+const bufferKeys = new WeakMap<AudioBuffer, string>()
+const persistedFiles = new WeakSet<File>()
+
+async function projectsRoot(): Promise<FileSystemDirectoryHandle> {
+  const root = await navigator.storage.getDirectory()
+  return root.getDirectoryHandle('projects', { create: true })
+}
+
+async function projectDir(id: string, create = false): Promise<FileSystemDirectoryHandle> {
+  const root = await projectsRoot()
+  return root.getDirectoryHandle(id, { create })
+}
+
+async function writeFile(dir: FileSystemDirectoryHandle, name: string, data: Blob | string): Promise<void> {
+  const handle = await dir.getFileHandle(name, { create: true })
+  const writable = await handle.createWritable()
+  await writable.write(data)
+  await writable.close()
+}
+
+async function readFile(dir: FileSystemDirectoryHandle, name: string): Promise<File> {
+  const handle = await dir.getFileHandle(name)
+  return handle.getFile()
+}
+
+async function exists(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
+  try {
+    await dir.getFileHandle(name)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function quotaError(e: unknown): never {
+  if (e instanceof DOMException && e.name === 'QuotaExceededError') {
+    throw new Error('브라우저 저장 공간이 부족해요. 홈에서 안 쓰는 프로젝트를 정리해 주세요.')
+  }
+  throw e
+}
+
+export function newProjectId(): string {
+  return crypto.randomUUID()
+}
+
+/** 현재 편집 상태를 저장한다. 원본 미디어/변경 없는 클립 오디오는 다시 쓰지 않는다. */
+export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blob | null): Promise<void> {
+  try {
+    const dir = await projectDir(id, true)
+
+    // 원본 동영상 (불변 — 없을 때만 기록)
+    for (let i = 0; i < snap.videoFiles.length; i++) {
+      const file = snap.videoFiles[i]
+      if (persistedFiles.has(file) && (await exists(dir, `media-${i}`))) continue
+      await writeFile(dir, `media-${i}`, file)
+      persistedFiles.add(file)
+    }
+
+    // 클립 오디오 — 버퍼 객체가 바뀐 것만 새 키로 기록
+    const clipEntries: MetaJson['clips'] = []
+    for (const clip of snap.clips) {
+      let key = bufferKeys.get(clip.buffer)
+      if (!key) {
+        key = crypto.randomUUID()
+        await writeFile(dir, `audio-${key}.wav`, encodeWav(clip.buffer))
+        bufferKeys.set(clip.buffer, key)
+      }
+      clipEntries.push({ start: clip.start, videoRange: clip.videoRange, props: clip.props, audioKey: key })
+    }
+
+    if (snap.bgm) {
+      let key = bufferKeys.get(snap.bgm.buffer)
+      if (!key) {
+        key = 'bgm-' + crypto.randomUUID()
+        await writeFile(dir, 'bgm.wav', encodeWav(snap.bgm.buffer))
+        bufferKeys.set(snap.bgm.buffer, key)
+      }
+    }
+
+    if (thumb) await writeFile(dir, 'thumb.png', thumb)
+
+    const meta: MetaJson = {
+      version: 1,
+      name: snap.name,
+      updatedAt: Date.now(),
+      spec: snap.spec,
+      crossfade: snap.crossfade,
+      overlays: snap.overlays,
+      bgm: snap.bgm ? { fileName: snap.bgm.fileName } : null,
+      clips: clipEntries,
+      videoFiles: snap.videoFiles.map((f) => ({ name: f.name, type: f.type })),
+    }
+    await writeFile(dir, 'meta.json', JSON.stringify(meta))
+
+    // 더 이상 참조되지 않는 클립 오디오 정리
+    const referenced = new Set(clipEntries.map((c) => `audio-${c.audioKey}.wav`))
+    for await (const name of dir.keys()) {
+      if (name.startsWith('audio-') && !referenced.has(name)) {
+        await dir.removeEntry(name).catch(() => {})
+      }
+    }
+  } catch (e) {
+    quotaError(e)
+  }
+}
+
+/** 저장된 프로젝트를 편집 가능한 상태로 복원한다. */
+export async function loadProject(id: string): Promise<ProjectSnapshot> {
+  const dir = await projectDir(id)
+  const meta: MetaJson = JSON.parse(await (await readFile(dir, 'meta.json')).text())
+
+  const videoFiles: File[] = []
+  for (let i = 0; i < meta.videoFiles.length; i++) {
+    const stored = await readFile(dir, `media-${i}`)
+    const file = new File([stored], meta.videoFiles[i].name, { type: meta.videoFiles[i].type })
+    persistedFiles.add(file)
+    videoFiles.push(file)
+  }
+
+  const ctx = getAudioContext()
+  const decoded = new Map<string, AudioBuffer>()
+  const clips: Clip[] = []
+  for (const entry of meta.clips) {
+    let buffer = decoded.get(entry.audioKey)
+    if (!buffer) {
+      const wav = await readFile(dir, `audio-${entry.audioKey}.wav`)
+      buffer = await ctx.decodeAudioData(await wav.arrayBuffer())
+      decoded.set(entry.audioKey, buffer)
+      bufferKeys.set(buffer, entry.audioKey)
+    }
+    clips.push(makeClip(buffer, entry.start, entry.videoRange, entry.props))
+  }
+
+  let bgm: ProjectSnapshot['bgm'] = null
+  if (meta.bgm) {
+    const wav = await readFile(dir, 'bgm.wav')
+    const buffer = await ctx.decodeAudioData(await wav.arrayBuffer())
+    bufferKeys.set(buffer, 'bgm-loaded')
+    bgm = { buffer, fileName: meta.bgm.fileName }
+  }
+
+  return {
+    name: meta.name,
+    spec: meta.spec,
+    crossfade: meta.crossfade,
+    overlays: meta.overlays,
+    bgm,
+    clips,
+    videoFiles,
+  }
+}
+
+export async function listProjects(): Promise<ProjectListItem[]> {
+  const root = await projectsRoot()
+  const items: ProjectListItem[] = []
+  for await (const [id, handle] of root.entries()) {
+    if (handle.kind !== 'directory') continue
+    const dir = handle as FileSystemDirectoryHandle
+    try {
+      const meta: MetaJson = JSON.parse(await (await readFile(dir, 'meta.json')).text())
+      let size = 0
+      for await (const [, entry] of dir.entries()) {
+        if (entry.kind === 'file') size += (await (entry as FileSystemFileHandle).getFile()).size
+      }
+      const thumb = (await exists(dir, 'thumb.png')) ? await readFile(dir, 'thumb.png') : null
+      items.push({ id, name: meta.name, updatedAt: meta.updatedAt, size, hasVideo: meta.videoFiles.length > 0, thumb })
+    } catch {
+      // meta가 깨진 디렉토리는 목록에서 제외 (첫 저장 전 중단된 프로젝트 등)
+    }
+  }
+  return items.sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  const root = await projectsRoot()
+  await root.removeEntry(id, { recursive: true })
+}
+
+export async function renameProject(id: string, name: string): Promise<void> {
+  const dir = await projectDir(id)
+  const meta: MetaJson = JSON.parse(await (await readFile(dir, 'meta.json')).text())
+  meta.name = name
+  meta.updatedAt = Date.now()
+  await writeFile(dir, 'meta.json', JSON.stringify(meta))
+}
+
+/** 프로젝트 전체(미디어 포함)를 단일 zip으로 묶는다. 미디어는 이미 압축돼 있어 무압축 보관. */
+export async function exportProjectZip(id: string): Promise<Blob> {
+  const dir = await projectDir(id)
+  const entries: Record<string, Uint8Array> = {}
+  for await (const [name, handle] of dir.entries()) {
+    if (handle.kind !== 'file') continue
+    const file = await (handle as FileSystemFileHandle).getFile()
+    entries[name] = new Uint8Array(await file.arrayBuffer())
+  }
+  const zipped = zipSync(entries, { level: 0 })
+  return new Blob([zipped], { type: 'application/zip' })
+}
+
+/** 프로젝트 zip을 새 프로젝트로 가져온다. 새 id를 반환한다. */
+export async function importProjectZip(file: File): Promise<string> {
+  const entries = unzipSync(new Uint8Array(await file.arrayBuffer()))
+  const metaBytes = entries['meta.json']
+  if (!metaBytes) throw new Error('프로젝트 파일이 아니에요. 이 앱에서 내보낸 zip 파일인지 확인해 주세요.')
+  JSON.parse(new TextDecoder().decode(metaBytes)) // 형식 검증
+
+  const id = newProjectId()
+  try {
+    const dir = await projectDir(id, true)
+    for (const [name, bytes] of Object.entries(entries)) {
+      if (name.endsWith('/')) continue
+      await writeFile(dir, name, new Blob([bytes.slice()]))
+    }
+    return id
+  } catch (e) {
+    quotaError(e)
+  }
+}
+
+/** 프로젝트가 존재하는지 (라우팅 가드용) */
+export async function projectExists(id: string): Promise<boolean> {
+  try {
+    const dir = await projectDir(id)
+    await dir.getFileHandle('meta.json')
+    return true
+  } catch {
+    return false
+  }
+}
