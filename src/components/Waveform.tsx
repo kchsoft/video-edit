@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { clipEnd, totalDuration, type Clip } from '../audio/timeline'
+import type { Subtitle } from '../video/subtitle'
 
 export interface Selection {
   start: number
@@ -16,13 +17,20 @@ interface Props {
   thumbnails?: Map<number, ImageBitmap>
   /** 선택된 클립 (속성 패널과 연동). 강조 테두리로 표시된다. */
   selectedClipId?: number | null
+  /** 자막 트랙 (있으면 눈금 아래에 레인이 나타난다) */
+  subtitles?: Subtitle[]
+  selectedSubtitleId?: number | null
   onSelect: (selection: Selection | null) => void
   onSeek: (seconds: number) => void
   onMoveClip: (id: number, newStart: number) => void
   onSelectClip?: (id: number | null) => void
+  onSelectSubtitle?: (id: number | null) => void
+  /** 자막 블록 드래그/리사이즈 (라이브 반영) */
+  onChangeSubtitleTime?: (id: number, start: number, end: number) => void
 }
 
 const RULER_HEIGHT = 22
+const SUB_LANE_HEIGHT = 20
 const GRIP_HEIGHT = 14
 const THUMB_HEIGHT = 40
 const MAX_PPS = 4000 // 최대 줌: 1초당 픽셀
@@ -71,14 +79,14 @@ interface View {
   pps: number // 1초당 픽셀 (줌 레벨)
 }
 
-export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selectedClipId, onSelect, onSeek, onMoveClip, onSelectClip }: Props) {
+export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selectedClipId, subtitles, selectedSubtitleId, onSelect, onSeek, onMoveClip, onSelectClip, onSelectSubtitle, onChangeSubtitleTime }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   // null = 전체 파형이 화면에 맞도록 자동 조정
   const [view, setView] = useState<View | null>(null)
   const [dragClip, setDragClip] = useState<{ id: number; start: number } | null>(null)
   // draw()가 계산한 실제(클램프된) 뷰. 마우스/휠 핸들러가 좌표 변환에 사용한다.
-  const geomRef = useRef({ offset: 0, pps: 1, width: 1, duration: 1 })
+  const geomRef = useRef({ offset: 0, pps: 1, width: 1, duration: 1, laneH: 0 })
   const dragClipRef = useRef<typeof dragClip>(null)
   dragClipRef.current = dragClip
 
@@ -108,7 +116,8 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     let pps = view ? Math.min(MAX_PPS, Math.max(fitPps, view.pps)) : fitPps
     let offset = view ? view.offset : 0
     offset = Math.min(Math.max(0, duration - width / pps), Math.max(0, offset))
-    geomRef.current = { offset, pps, width, duration }
+    const laneH = subtitles && subtitles.length > 0 ? SUB_LANE_HEIGHT : 0
+    geomRef.current = { offset, pps, width, duration, laneH }
 
     const ctx = canvas.getContext('2d')!
     ctx.scale(dpr, dpr)
@@ -116,7 +125,8 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     const pal = canvasPalette()
 
     const hasVideo = clips.some((c) => c.videoRange)
-    const thumbTop = RULER_HEIGHT + GRIP_HEIGHT
+    const gripTop = RULER_HEIGHT + laneH
+    const thumbTop = gripTop + GRIP_HEIGHT
     const waveTop = thumbTop + (hasVideo ? THUMB_HEIGHT : 0)
     const waveHeight = height - waveTop
     const mid = waveTop + waveHeight / 2
@@ -165,9 +175,9 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       // 그립 바 (이동 핸들)
       const active = dragClip?.id === clip.id
       ctx.fillStyle = active ? pal.gripActive : pal.grip
-      ctx.fillRect(x0, RULER_HEIGHT, x1 - x0, GRIP_HEIGHT)
+      ctx.fillRect(x0, gripTop, x1 - x0, GRIP_HEIGHT)
       ctx.fillStyle = pal.gripDots
-      const gripMidY = RULER_HEIGHT + GRIP_HEIGHT / 2
+      const gripMidY = gripTop + GRIP_HEIGHT / 2
       const gripCenterX = (Math.max(0, x0) + Math.min(width, x1)) / 2
       for (const dx of [-8, 0, 8]) {
         ctx.fillRect(gripCenterX + dx - 1.25, gripMidY - 1.25, 2.5, 2.5)
@@ -221,6 +231,35 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       }
     }
 
+    // 자막 트랙 레인
+    if (laneH > 0 && subtitles) {
+      ctx.fillStyle = pal.rulerBg
+      ctx.fillRect(0, RULER_HEIGHT, width, laneH)
+      ctx.font = `10px system-ui, sans-serif`
+      ctx.textBaseline = 'middle'
+      for (const sub of subtitles) {
+        const sx0 = timeToX(sub.start)
+        const sx1 = timeToX(sub.end)
+        if (sx1 < 0 || sx0 > width) continue
+        const isSel = sub.id === selectedSubtitleId
+        ctx.fillStyle = pal.clipBg
+        ctx.strokeStyle = isSel ? pal.gripActive : pal.grip
+        ctx.lineWidth = isSel ? 2 : 1
+        ctx.beginPath()
+        ctx.roundRect(sx0 + 0.5, RULER_HEIGHT + 2, Math.max(2, sx1 - sx0 - 1), laneH - 4, 4)
+        ctx.fill()
+        ctx.stroke()
+        ctx.lineWidth = 1
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(sx0 + 4, RULER_HEIGHT, Math.max(0, sx1 - sx0 - 8), laneH)
+        ctx.clip()
+        ctx.fillStyle = pal.rulerText
+        ctx.fillText(sub.text.split('\n')[0], sx0 + 6, RULER_HEIGHT + laneH / 2)
+        ctx.restore()
+      }
+    }
+
     // 선택 영역
     if (selection) {
       const sx0 = timeToX(selection.start)
@@ -236,7 +275,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     const cursorX = timeToX(cursor)
     ctx.fillStyle = pal.cursor
     ctx.fillRect(cursorX - 0.5, RULER_HEIGHT, 1.5, height - RULER_HEIGHT)
-  }, [clips, selection, cursor, view, dragClip, thumbnails, selectedClipId])
+  }, [clips, selection, cursor, view, dragClip, thumbnails, selectedClipId, subtitles, selectedSubtitleId])
 
   useEffect(() => {
     draw()
@@ -283,7 +322,8 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     (clientX: number, clientY: number): Clip | null => {
       const rect = canvasRef.current!.getBoundingClientRect()
       const y = clientY - rect.top
-      if (y < RULER_HEIGHT || y > RULER_HEIGHT + GRIP_HEIGHT) return null
+      const gripTop = RULER_HEIGHT + geomRef.current.laneH
+      if (y < gripTop || y > gripTop + GRIP_HEIGHT) return null
       const t = pxToTime(clientX)
       return clips.find((c) => t >= c.start && t <= clipEnd(c)) ?? null
     },
@@ -331,7 +371,67 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     [selection],
   )
 
+  /** 자막 레인 히트 테스트: 블록이면 {sub, edge}를 반환 */
+  const subtitleAt = useCallback(
+    (clientX: number, clientY: number): { sub: Subtitle; edge: 'start' | 'end' | null } | null => {
+      const { laneH, pps } = geomRef.current
+      if (laneH === 0 || !subtitles) return null
+      const rect = canvasRef.current!.getBoundingClientRect()
+      const y = clientY - rect.top
+      if (y < RULER_HEIGHT || y > RULER_HEIGHT + laneH) return null
+      const t = pxToTime(clientX)
+      const tol = 5 / pps
+      for (const sub of subtitles) {
+        if (t < sub.start - tol || t > sub.end + tol) continue
+        if (Math.abs(t - sub.start) <= tol) return { sub, edge: 'start' }
+        if (Math.abs(t - sub.end) <= tol) return { sub, edge: 'end' }
+        if (t >= sub.start && t <= sub.end) return { sub, edge: null }
+      }
+      return null
+    },
+    [subtitles, pxToTime],
+  )
+
   const handleMouseDown = (e: React.MouseEvent) => {
+    // 0) 자막 레인: 블록 선택/이동/리사이즈
+    const subHit = subtitleAt(e.clientX, e.clientY)
+    if (subHit) {
+      const { sub, edge } = subHit
+      onSelectSubtitle?.(sub.id)
+      const grabT = pxToTime(e.clientX)
+      const orig = { start: sub.start, end: sub.end }
+      const MIN = 0.2
+      const handleMove = (ev: MouseEvent) => {
+        const t = pxToTime(ev.clientX)
+        if (edge === 'start') {
+          onChangeSubtitleTime?.(sub.id, Math.max(0, Math.min(t, orig.end - MIN)), orig.end)
+        } else if (edge === 'end') {
+          onChangeSubtitleTime?.(sub.id, orig.start, Math.max(orig.start + MIN, t))
+        } else {
+          const delta = t - grabT
+          const start = Math.max(0, orig.start + delta)
+          onChangeSubtitleTime?.(sub.id, start, start + (orig.end - orig.start))
+        }
+      }
+      const handleUp = () => {
+        window.removeEventListener('mousemove', handleMove)
+        window.removeEventListener('mouseup', handleUp)
+      }
+      window.addEventListener('mousemove', handleMove)
+      window.addEventListener('mouseup', handleUp)
+      return
+    }
+    // 자막 레인의 빈 곳 클릭 → 자막 선택 해제만
+    const { laneH } = geomRef.current
+    if (laneH > 0) {
+      const rect = canvasRef.current!.getBoundingClientRect()
+      const y = e.clientY - rect.top
+      if (y >= RULER_HEIGHT && y <= RULER_HEIGHT + laneH) {
+        onSelectSubtitle?.(null)
+        return
+      }
+    }
+
     // 1) 선택 가장자리 드래그 → 선택 구간 미세 조정
     const anchor = selectionEdgeAt(e.clientX, e.clientY)
     if (anchor !== null) {
@@ -394,6 +494,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
         onSeek(startT)
         const hit = clips.find((c) => startT >= c.start && startT < clipEnd(c)) ?? null
         onSelectClip?.(hit ? hit.id : null)
+        onSelectSubtitle?.(null)
       }
     }
     window.addEventListener('mousemove', handleMove)
@@ -404,8 +505,12 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     if (dragClip) return
     const container = containerRef.current
     if (!container) return
-    container.style.cursor =
-      selectionEdgeAt(e.clientX, e.clientY) !== null
+    const subHover = subtitleAt(e.clientX, e.clientY)
+    container.style.cursor = subHover
+      ? subHover.edge
+        ? 'col-resize'
+        : 'grab'
+      : selectionEdgeAt(e.clientX, e.clientY) !== null
         ? 'col-resize'
         : clipAtGrip(e.clientX, e.clientY)
           ? 'grab'

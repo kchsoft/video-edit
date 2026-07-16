@@ -1,26 +1,39 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { clipProps, type Clip, type ClipProps } from '../audio/timeline'
 import type { ProjectSpec } from '../video/remux'
-import type { TextOverlay } from '../video/overlay'
-import { Button } from '../ui'
+import {
+  loadFont,
+  SUBTITLE_FONTS,
+  type Subtitle,
+  type SubtitlePosition,
+  type SubtitleStyle,
+} from '../video/subtitle'
+import type { ProjectBackground } from '../store/projectStore'
+import { Button, Select } from '../ui'
 import { DropZone } from './DropZone'
 
 interface Props {
-  /** 선택된 클립 (없으면 프로젝트 패널 표시) */
+  /** 선택된 클립 (자막 선택보다 우선순위 낮음) */
   clip: Clip | null
+  /** 선택된 자막 — 있으면 자막 패널 표시 */
+  subtitle: Subtitle | null
   spec: ProjectSpec | null
   hasVideo: boolean
-  /** 색보정 등 라이브 변경. commit=true면 undo 히스토리에 기록된다. */
   onClipPropsChange: (id: number, partial: Partial<ClipProps>, commit: boolean) => void
-  /** 배속 변경(버퍼 스트레치 포함, 항상 커밋) */
   onClipSpeedChange: (id: number, speed: number) => void
+  subtitles: Subtitle[]
+  onAddSubtitle: (text: string) => void
+  onUpdateSubtitle: (id: number, partial: Partial<Subtitle>) => void
+  onUpdateSubtitleStyle: (id: number, partial: Partial<SubtitleStyle>) => void
+  onRemoveSubtitle: (id: number) => void
+  onSelectSubtitle: (id: number | null) => void
+  onStartLyrics: () => void
+  background: ProjectBackground | null
+  onBackgroundChange: (bg: ProjectBackground | null) => void
   bgmFileName: string | null
   onLoadBgm: (file: File) => void
   onBgmGain: (gain: number) => void
   onRemoveBgm: () => void
-  overlays: TextOverlay[]
-  onAddOverlay: (text: string) => void
-  onRemoveOverlay: (id: number) => void
   crossfade: boolean
   onCrossfadeChange: (value: boolean) => void
 }
@@ -37,11 +50,134 @@ const COLOR_LABELS = [
   ['saturation', '채도'],
 ] as const
 
+const POSITIONS: SubtitlePosition[] = [
+  'top-left',
+  'top-center',
+  'top-right',
+  'middle-left',
+  'middle-center',
+  'middle-right',
+  'bottom-left',
+  'bottom-center',
+  'bottom-right',
+]
+
 export function Inspector(props: Props) {
   return (
     <aside className="inspector">
-      {props.clip ? <ClipPanel key={props.clip.id} {...props} clip={props.clip} /> : <ProjectPanel {...props} />}
+      {props.subtitle ? (
+        <SubtitlePanel key={props.subtitle.id} {...props} subtitle={props.subtitle} />
+      ) : props.clip ? (
+        <ClipPanel key={props.clip.id} {...props} clip={props.clip} />
+      ) : (
+        <ProjectPanel {...props} />
+      )}
     </aside>
+  )
+}
+
+/** 자막 선택 시: 텍스트/스타일/위치 */
+function SubtitlePanel(props: Props & { subtitle: Subtitle }) {
+  const { subtitle } = props
+  const style = subtitle.style
+
+  return (
+    <>
+      <div className="inspector-section">
+        <h3 className="inspector-title">자막</h3>
+        <textarea
+          className="subtitle-textarea"
+          value={subtitle.text}
+          rows={2}
+          placeholder="자막 내용 (줄바꿈 가능)"
+          onChange={(e) => props.onUpdateSubtitle(subtitle.id, { text: e.target.value })}
+        />
+        <div className="inspector-row inspector-meta">
+          <span>
+            {formatTime(subtitle.start)} ~ {formatTime(subtitle.end)}
+          </span>
+          <span>타임라인에서 드래그로 조정</span>
+        </div>
+      </div>
+
+      <div className="inspector-section">
+        <h3 className="inspector-title">글꼴</h3>
+        <Select
+          value={style.font}
+          onChange={(e) => {
+            const key = e.target.value
+            void loadFont(key)
+            props.onUpdateSubtitleStyle(subtitle.id, { font: key })
+          }}
+        >
+          {SUBTITLE_FONTS.map((f) => (
+            <option key={f.key} value={f.key}>
+              {f.label}
+            </option>
+          ))}
+        </Select>
+        <label className="inspector-row">
+          <span className="inspector-label">크기</span>
+          <input
+            type="range"
+            min={3}
+            max={14}
+            step={0.5}
+            value={style.size}
+            onChange={(e) => props.onUpdateSubtitleStyle(subtitle.id, { size: Number(e.target.value) })}
+          />
+          <span className="inspector-value">{style.size}%</span>
+        </label>
+        <div className="inspector-row">
+          <span className="inspector-label">색상</span>
+          <input
+            type="color"
+            value={style.color}
+            onChange={(e) => props.onUpdateSubtitleStyle(subtitle.id, { color: e.target.value })}
+          />
+          <label className="inspector-check">
+            <input
+              type="checkbox"
+              checked={style.outline}
+              onChange={(e) => props.onUpdateSubtitleStyle(subtitle.id, { outline: e.target.checked })}
+            />
+            외곽선
+          </label>
+          <label className="inspector-check">
+            <input
+              type="checkbox"
+              checked={style.background}
+              onChange={(e) => props.onUpdateSubtitleStyle(subtitle.id, { background: e.target.checked })}
+            />
+            배경
+          </label>
+        </div>
+      </div>
+
+      <div className="inspector-section">
+        <h3 className="inspector-title">위치</h3>
+        <div className="position-grid">
+          {POSITIONS.map((pos) => (
+            <button
+              key={pos}
+              className={`position-cell${style.position === pos ? ' position-cell-active' : ''}`}
+              onClick={() => props.onUpdateSubtitleStyle(subtitle.id, { position: pos, offsetX: 0, offsetY: 0 })}
+              title={pos}
+            />
+          ))}
+        </div>
+        <p className="inspector-hint">프리뷰에서 자막을 직접 끌어 미세 조정할 수 있어요.</p>
+      </div>
+
+      <div className="inspector-section">
+        <div className="inspector-row">
+          <Button onClick={() => props.onSelectSubtitle(null)}>완료</Button>
+          <Button variant="danger" onClick={() => props.onRemoveSubtitle(subtitle.id)}>
+            자막 삭제
+          </Button>
+        </div>
+      </div>
+    </>
   )
 }
 
@@ -133,10 +269,11 @@ function ClipPanel(props: Props & { clip: Clip }) {
   )
 }
 
-/** 선택 없음: 프로젝트 규격 / BGM / 자막 / 크로스페이드 */
+/** 선택 없음: 프로젝트 규격 / 자막 / 배경 / BGM / 전환 */
 function ProjectPanel(props: Props) {
   const [bgmGainDb, setBgmGainDb] = useState(0)
-  const [overlayText, setOverlayText] = useState('')
+  const [subtitleText, setSubtitleText] = useState('')
+  const bgImageRef = useRef<HTMLInputElement>(null)
 
   return (
     <>
@@ -148,11 +285,100 @@ function ProjectPanel(props: Props) {
               규격 {props.spec.width}×{props.spec.height}
             </span>
           ) : (
-            <span>오디오 프로젝트</span>
+            <span>규격 1920×1080 (기본)</span>
           )}
         </div>
-        <p className="inspector-hint">클립을 클릭하면 색보정·배속 등 클립별 설정이 여기에 표시돼요.</p>
+        <p className="inspector-hint">클립이나 자막을 클릭하면 세부 설정이 여기에 표시돼요.</p>
       </div>
+
+      <div className="inspector-section">
+        <h3 className="inspector-title">자막</h3>
+        <div className="inspector-row">
+          <input
+            className="overlay-input"
+            type="text"
+            placeholder="자막 텍스트"
+            value={subtitleText}
+            onChange={(e) => setSubtitleText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && subtitleText.trim()) {
+                props.onAddSubtitle(subtitleText)
+                setSubtitleText('')
+              }
+            }}
+            title="선택 구간(없으면 커서~+3초)에 표시할 자막"
+          />
+          <Button
+            disabled={!subtitleText.trim()}
+            onClick={() => {
+              props.onAddSubtitle(subtitleText)
+              setSubtitleText('')
+            }}
+          >
+            추가
+          </Button>
+        </div>
+        <div className="inspector-row">
+          <Button onClick={props.onStartLyrics} title="가사 전체를 붙여넣고 재생하면서 타이밍을 찍어요">
+            ♪ 가사 넣기
+          </Button>
+        </div>
+        {props.subtitles.length > 0 && (
+          <p className="inspector-hint">
+            자막 {props.subtitles.length}개 — 타임라인의 자막 트랙에서 클릭해 편집해요.
+          </p>
+        )}
+      </div>
+
+      {!props.hasVideo && (
+        <div className="inspector-section">
+          <h3 className="inspector-title">배경 (가사 영상)</h3>
+          <div className="inspector-row">
+            <span className="inspector-label">색상</span>
+            <input
+              type="color"
+              value={props.background?.type === 'color' ? props.background.color : '#000000'}
+              onChange={(e) => props.onBackgroundChange({ type: 'color', color: e.target.value })}
+            />
+            <Button
+              onClick={() => bgImageRef.current?.click()}
+              toggled={props.background?.type === 'image'}
+              title="배경 이미지 선택"
+            >
+              이미지…
+            </Button>
+            <input
+              ref={bgImageRef}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (file) props.onBackgroundChange({ type: 'image', file, fit: 'cover' })
+                e.target.value = ''
+              }}
+            />
+          </div>
+          {props.background?.type === 'image' && (
+            <div className="inspector-row">
+              <span className="inspector-label">배치</span>
+              <Button
+                toggled={props.background.fit === 'cover'}
+                onClick={() => props.onBackgroundChange({ ...props.background!, type: 'image', fit: 'cover' } as ProjectBackground)}
+              >
+                채움
+              </Button>
+              <Button
+                toggled={props.background.fit === 'contain'}
+                onClick={() => props.onBackgroundChange({ ...props.background!, type: 'image', fit: 'contain' } as ProjectBackground)}
+              >
+                맞춤
+              </Button>
+            </div>
+          )}
+          <p className="inspector-hint">배경과 자막으로 가사 영상을 만들고 MP4로 저장할 수 있어요.</p>
+        </div>
+      )}
 
       <div className="inspector-section">
         <h3 className="inspector-title">배경음악 (BGM)</h3>
@@ -188,46 +414,13 @@ function ProjectPanel(props: Props) {
       </div>
 
       {props.hasVideo && (
-        <>
-          <div className="inspector-section">
-            <h3 className="inspector-title">자막</h3>
-            <div className="inspector-row">
-              <input
-                className="overlay-input"
-                type="text"
-                placeholder="자막 텍스트"
-                value={overlayText}
-                onChange={(e) => setOverlayText(e.target.value)}
-                title="선택 구간(없으면 커서~+2초)에 표시할 텍스트"
-              />
-              <Button
-                disabled={!overlayText.trim()}
-                onClick={() => {
-                  props.onAddOverlay(overlayText)
-                  setOverlayText('')
-                }}
-              >
-                추가
-              </Button>
-            </div>
-            {props.overlays.map((o) => (
-              <span key={o.id} className="overlay-chip" title={`${formatTime(o.start)} ~ ${formatTime(o.end)}`}>
-                {o.text}
-                <button className="overlay-chip-remove" onClick={() => props.onRemoveOverlay(o.id)} title="이 자막 삭제">
-                  ✕
-                </button>
-              </span>
-            ))}
-          </div>
-
-          <div className="inspector-section">
-            <h3 className="inspector-title">전환</h3>
-            <label className="inspector-row" title="인접한 클립 사이 경계를 크로스페이드로 자연스럽게 전환(고정 0.5초)">
-              <input type="checkbox" checked={props.crossfade} onChange={(e) => props.onCrossfadeChange(e.target.checked)} />
-              클립 경계 크로스페이드
-            </label>
-          </div>
-        </>
+        <div className="inspector-section">
+          <h3 className="inspector-title">전환</h3>
+          <label className="inspector-row" title="인접한 클립 사이 경계를 크로스페이드로 자연스럽게 전환(고정 0.5초)">
+            <input type="checkbox" checked={props.crossfade} onChange={(e) => props.onCrossfadeChange(e.target.checked)} />
+            클립 경계 크로스페이드
+          </label>
+        </div>
       )}
     </>
   )

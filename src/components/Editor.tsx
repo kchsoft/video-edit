@@ -37,13 +37,15 @@ import {
   isUntouchedVideo,
   muxAudioIntoVideo,
   reencodeVideoWithClips,
+  renderBackgroundVideo,
   type ProjectSpec,
 } from '../video/remux'
 import { extractThumbnail } from '../video/thumbnails'
-import { makeOverlay, overlayAt, type TextOverlay } from '../video/overlay'
+import { makeSubtitle, type Subtitle, type SubtitleStyle } from '../video/subtitle'
+import { LyricsPanel } from './LyricsPanel'
 import { timeStretch } from '../audio/timestretch'
 import { Button, Select, ThemeToggle, useToast } from '../ui'
-import { loadProject, saveProject, type ProjectSnapshot } from '../store/projectStore'
+import { loadProject, saveProject, type ProjectBackground, type ProjectSnapshot } from '../store/projectStore'
 
 const MAX_HISTORY = 30
 
@@ -66,7 +68,10 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
   const [thumbnails, setThumbnails] = useState<Map<number, ImageBitmap>>(new Map())
   const [projectSpec, setProjectSpec] = useState<ProjectSpec | null>(null)
   const [selectedClipId, setSelectedClipId] = useState<number | null>(null)
-  const [overlays, setOverlays] = useState<TextOverlay[]>([])
+  const [subtitles, setSubtitles] = useState<Subtitle[]>([])
+  const [selectedSubtitleId, setSelectedSubtitleId] = useState<number | null>(null)
+  const [background, setBackground] = useState<ProjectBackground | null>(null)
+  const [lyricsMode, setLyricsMode] = useState(false)
   const [crossfade, setCrossfade] = useState(false)
   const [kbps, setKbps] = useState(192)
   const [bgm, setBgm] = useState<{ buffer: AudioBuffer; fileName: string } | null>(null)
@@ -123,8 +128,10 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
           setProjectSpec(null)
         }
         setSelectedClipId(null)
+        setSelectedSubtitleId(null)
         setBgm(null)
-        setOverlays([])
+        setSubtitles([])
+        setBackground(null)
         setCrossfade(false)
         setProjectName(file.name.replace(/\.[^.]+$/, ''))
         setLoadCount((n) => n + 1)
@@ -185,20 +192,54 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
 
   const removeBgm = useCallback(() => setBgm(null), [])
 
-  /** 현재 선택 구간(없으면 커서에서 2초)에 텍스트 오버레이를 추가한다. */
-  const addOverlay = useCallback(
+  /** 현재 선택 구간(없으면 커서에서 3초)에 자막을 추가하고 선택한다. 스타일은 마지막 자막을 따른다. */
+  const addSubtitle = useCallback(
     (text: string) => {
       if (!text.trim()) return
       const start = selection ? selection.start : cursor
-      const end = selection ? selection.end : cursor + 2
-      setOverlays((prev) => [...prev, makeOverlay(text.trim(), start, end)])
+      const end = selection ? selection.end : cursor + 3
+      const lastStyle = subtitles[subtitles.length - 1]?.style
+      const sub = makeSubtitle(text.trim(), start, end, lastStyle)
+      setSubtitles((prev) => [...prev, sub])
+      setSelectedSubtitleId(sub.id)
+      setSelectedClipId(null)
     },
-    [selection, cursor],
+    [selection, cursor, subtitles],
   )
 
-  const removeOverlay = useCallback((id: number) => {
-    setOverlays((prev) => prev.filter((o) => o.id !== id))
+  const removeSubtitle = useCallback((id: number) => {
+    setSubtitles((prev) => prev.filter((o) => o.id !== id))
+    setSelectedSubtitleId((cur) => (cur === id ? null : cur))
   }, [])
+
+  const updateSubtitle = useCallback((id: number, partial: Partial<Subtitle>) => {
+    setSubtitles((prev) => prev.map((o) => (o.id === id ? { ...o, ...partial } : o)))
+  }, [])
+
+  const updateSubtitleStyle = useCallback((id: number, partial: Partial<SubtitleStyle>) => {
+    setSubtitles((prev) => prev.map((o) => (o.id === id ? { ...o, style: { ...o.style, ...partial } } : o)))
+  }, [])
+
+  /** 클립/자막 선택은 상호 배타적이다. */
+  const selectClip = useCallback((id: number | null) => {
+    setSelectedClipId(id)
+    if (id !== null) setSelectedSubtitleId(null)
+  }, [])
+
+  const selectSubtitle = useCallback((id: number | null) => {
+    setSelectedSubtitleId(id)
+    if (id !== null) setSelectedClipId(null)
+  }, [])
+
+  /** 가사 모드 완료: 찍힌 줄들을 자막으로 일괄 생성 */
+  const completeLyrics = useCallback(
+    (lines: { text: string; start: number; end: number }[]) => {
+      const lastStyle = subtitles[subtitles.length - 1]?.style
+      setSubtitles((prev) => [...prev, ...lines.map((l) => makeSubtitle(l.text, l.start, l.end, lastStyle))])
+      setLyricsMode(false)
+    },
+    [subtitles],
+  )
 
   /** 편집 연산을 적용하고 undo 히스토리에 기록한다. */
   const applyEdit = useCallback(
@@ -339,14 +380,28 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
   )
 
   const doExportVideo = useCallback(async () => {
-    if (!clips || clips.length === 0 || videoFiles.length === 0) {
-      setError('내보낼 동영상이 없습니다.')
+    if (!clips || clips.length === 0) {
+      setError('내보낼 내용이 없습니다.')
       return
     }
     setExporting(true)
     setError('')
     try {
       await new Promise((r) => setTimeout(r, 30))
+      // 오디오 프로젝트: 배경(색/이미지) + 자막으로 가사 영상을 만든다
+      if (videoFiles.length === 0) {
+        const merged = flatten(withBgm(clips))
+        const spec = projectSpec ?? { width: 1920, height: 1080 }
+        const blob = await renderBackgroundVideo(merged, spec, background, subtitles)
+        const base = projectName || 'video'
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = `${base}.mp4`
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+        toast('내보내기 완료! 파일이 다운로드됐어요.')
+        return
+      }
       // BGM이 영상보다 길어도 영상 트랙 길이(원본 클립 기준)에 맞춰 오디오를 자른다.
       const videoDuration = totalDuration(clips)
       const merged = trim(flatten(withBgm(clips)), 0, videoDuration)
@@ -360,11 +415,11 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       const blob =
         isUntouchedVideo(clips) &&
         clips.every((c) => isDefaultClipProps(c.props)) &&
-        overlays.length === 0 &&
+        subtitles.length === 0 &&
         !crossfade &&
         specMatches
           ? await muxAudioIntoVideo(videoFiles[0], merged)
-          : await reencodeVideoWithClips(videoFiles, clips, merged, projectSpec!, overlays, crossfade)
+          : await reencodeVideoWithClips(videoFiles, clips, merged, projectSpec!, subtitles, crossfade)
       const base = projectName || 'video'
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -377,7 +432,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     } finally {
       setExporting(false)
     }
-  }, [clips, videoFiles, projectName, withBgm, projectSpec, overlays, crossfade, toast])
+  }, [clips, videoFiles, projectName, withBgm, projectSpec, subtitles, background, crossfade, toast])
 
   const cutSelection = useCallback(() => {
     if (selection) applyEdit((cl) => cutRange(cl, selection.start, selection.end))
@@ -443,8 +498,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         setProjectName(snap.name)
         setProjectSpec(snap.spec)
         setCrossfade(snap.crossfade)
-        // id 카운터 충돌을 피해 오버레이는 새로 발급한다
-        setOverlays(snap.overlays.map((o) => makeOverlay(o.text, o.start, o.end)))
+        setSubtitles(snap.subtitles)
+        setBackground(snap.background)
         setBgm(snap.bgm)
         setVideoFiles(snap.videoFiles)
         setClips(snap.clips.length > 0 ? snap.clips : null)
@@ -480,7 +535,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
             name: projectName,
             spec: projectSpec,
             crossfade,
-            overlays,
+            subtitles,
+            background,
             bgm,
             clips: clips ?? [],
             videoFiles,
@@ -494,7 +550,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       })()
     }, 1200)
     return () => window.clearTimeout(saveTimerRef.current)
-  }, [clips, overlays, bgm, crossfade, projectSpec, projectName, videoFiles, loading, projectId, makeThumbBlob])
+  }, [clips, subtitles, background, bgm, crossfade, projectSpec, projectName, videoFiles, loading, projectId, makeThumbBlob])
 
   // 키보드 단축키
   useEffect(() => {
@@ -520,14 +576,23 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
         e.preventDefault()
         cutSelection()
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedSubtitleId !== null) {
+        e.preventDefault()
+        removeSubtitle(selectedSubtitleId)
+      } else if (e.key === 'Escape') {
+        setSelectedClipId(null)
+        setSelectedSubtitleId(null)
+        setSelection(null)
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [playPause, undo, redo, selection, clipboard, cutSelection, splitAtCursor, copySelection, pasteClipboard])
+  }, [playPause, undo, redo, selection, clipboard, cutSelection, splitAtCursor, copySelection, pasteClipboard, selectedSubtitleId, removeSubtitle])
 
   const selectedClip = clips?.find((c) => c.id === selectedClipId) ?? null
+  const selectedSubtitle = subtitles.find((o) => o.id === selectedSubtitleId) ?? null
   const activeClip = clips?.find((c) => cursor >= c.start && cursor < clipEnd(c)) ?? null
+  const canExportMp4 = videoFiles.length > 0 || subtitles.length > 0 || background !== null
 
   return (
     <div className="app">
@@ -561,7 +626,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         <div className="header-right">
           {clips && (
             <div className="header-actions">
-              {videoFiles.length > 0 && (
+              {canExportMp4 && (
                 <Button variant="primary" disabled={exporting} onClick={doExportVideo} title="편집 결과를 mp4로 저장">
                   {exporting ? '내보내는 중…' : 'MP4 저장'}
                 </Button>
@@ -589,35 +654,61 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
           {error && <div className="error-bar">{error}</div>}
           <div className="editor-main">
             <div className="editor-stage">
-              {videoFiles[0] ? (
-                <VideoPreview
-                  file={videoFiles[0]}
-                  cursor={cursor}
-                  playing={playing}
-                  spec={projectSpec}
-                  activeClip={activeClip}
-                  overlayText={overlayAt(overlays, cursor)?.text}
-                />
-              ) : (
-                <div className="stage-placeholder">♪ 오디오 프로젝트</div>
-              )}
+              <VideoPreview
+                file={videoFiles[0] ?? null}
+                cursor={cursor}
+                playing={playing}
+                spec={projectSpec}
+                activeClip={activeClip}
+                background={background}
+                subtitles={subtitles}
+                selectedSubtitleId={selectedSubtitleId}
+                onSelectSubtitle={selectSubtitle}
+                onSubtitleOffset={(id, offsetX, offsetY) => updateSubtitleStyle(id, { offsetX, offsetY })}
+              />
             </div>
-            <Inspector
-              clip={selectedClip}
-              spec={projectSpec}
-              hasVideo={videoFiles.length > 0}
-              onClipPropsChange={changeClipProps}
-              onClipSpeedChange={setClipSpeed}
-              bgmFileName={bgm?.fileName ?? null}
-              onLoadBgm={loadBgm}
-              onBgmGain={applyBgmGain}
-              onRemoveBgm={removeBgm}
-              overlays={overlays}
-              onAddOverlay={addOverlay}
-              onRemoveOverlay={removeOverlay}
-              crossfade={crossfade}
-              onCrossfadeChange={setCrossfade}
-            />
+            {lyricsMode ? (
+              <LyricsPanel
+                cursor={cursor}
+                playing={playing}
+                duration={duration}
+                onPlayFromStart={() => {
+                  stopPlayback()
+                  setCursor(0)
+                  if (clips) {
+                    player.play(withBgm(clips), 0, undefined, false)
+                    setPlaying(true)
+                  }
+                }}
+                onStop={stopPlayback}
+                onComplete={completeLyrics}
+                onCancel={() => setLyricsMode(false)}
+              />
+            ) : (
+              <Inspector
+                clip={selectedClip}
+                subtitle={selectedSubtitle}
+                spec={projectSpec}
+                hasVideo={videoFiles.length > 0}
+                onClipPropsChange={changeClipProps}
+                onClipSpeedChange={setClipSpeed}
+                subtitles={subtitles}
+                onAddSubtitle={addSubtitle}
+                onUpdateSubtitle={updateSubtitle}
+                onUpdateSubtitleStyle={updateSubtitleStyle}
+                onRemoveSubtitle={removeSubtitle}
+                onSelectSubtitle={selectSubtitle}
+                onStartLyrics={() => setLyricsMode(true)}
+                background={background}
+                onBackgroundChange={setBackground}
+                bgmFileName={bgm?.fileName ?? null}
+                onLoadBgm={loadBgm}
+                onBgmGain={applyBgmGain}
+                onRemoveBgm={removeBgm}
+                crossfade={crossfade}
+                onCrossfadeChange={setCrossfade}
+              />
+            )}
           </div>
           <TimelineBar
             fileName={projectName}
@@ -661,6 +752,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
             resetKey={loadCount}
             thumbnails={thumbnails}
             selectedClipId={selectedClipId}
+            subtitles={subtitles}
+            selectedSubtitleId={selectedSubtitleId}
             onSelect={(sel) => {
               stopPlayback()
               setSelection(sel)
@@ -673,7 +766,9 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
             onMoveClip={(id, newStart) =>
               applyEdit((cl) => moveClip(cl, id, newStart), { clearSelection: false })
             }
-            onSelectClip={setSelectedClipId}
+            onSelectClip={selectClip}
+            onSelectSubtitle={selectSubtitle}
+            onChangeSubtitleTime={(id, start, end) => updateSubtitle(id, { start, end })}
           />
           <TransportBar
             playing={playing}

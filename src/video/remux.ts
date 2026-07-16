@@ -15,8 +15,17 @@ import {
 } from 'mediabunny'
 import { clipProps, type Clip } from '../audio/timeline'
 import { trim } from '../audio/edit'
-import { type TextOverlay, overlayAt, drawOverlayText } from './overlay'
+import { drawSubtitles, ensureFontsLoaded, subtitlesAt, type Subtitle } from './subtitle'
 import { isDefaultColor, toCssFilter } from './color'
+import type { ProjectBackground } from '../store/projectStore'
+
+/** 웹폰트가 그려지는 캔버스 — document 폰트 셋 접근이 보장되는 일반 캔버스를 쓴다. */
+function makeCanvas(width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  return canvas
+}
 
 const CROSSFADE_DURATION = 0.5 // 초. 클립 경계 크로스페이드 길이(고정).
 
@@ -114,9 +123,10 @@ export async function reencodeVideoWithClips(
   clips: Clip[],
   audio: AudioBuffer,
   spec: ProjectSpec,
-  overlays?: TextOverlay[],
+  subtitles?: Subtitle[],
   crossfade?: boolean,
 ): Promise<Blob> {
+  if (subtitles && subtitles.length > 0) await ensureFontsLoaded(subtitles)
   if (clips.some((c) => !c.videoRange)) {
     throw new Error(
       '역재생 등으로 원본 영상과의 연결이 끊어진 구간이 있어 비디오로 내보낼 수 없습니다. 해당 구간을 제거하거나 오디오로만 내보내 주세요.',
@@ -146,10 +156,10 @@ export async function reencodeVideoWithClips(
   await output.start()
 
   const sorted = [...clips].sort((a, b) => a.start - b.start)
-  const hasOverlays = !!overlays && overlays.length > 0
+  const hasSubtitles = !!subtitles && subtitles.length > 0
 
   /** 소스 프레임을 프로젝트 규격 캔버스에 클립 속성(회전/배치/색보정)대로 그린다. */
-  const drawClipSample = (ctx: OffscreenCanvasRenderingContext2D, sample: VideoSample, clip: Clip) => {
+  const drawClipSample = (ctx: CanvasRenderingContext2D, sample: VideoSample, clip: Clip) => {
     const p = clipProps(clip)
     const sw = sample.displayWidth
     const sh = sample.displayHeight
@@ -196,7 +206,7 @@ export async function reencodeVideoWithClips(
     let outTime = clip.start - shift
     shift += fadeInLen
     for await (const sample of sink.samples(range.start + srcFadeIn, range.end)) {
-      const canvas = new OffscreenCanvas(spec.width, spec.height)
+      const canvas = makeCanvas(spec.width, spec.height)
       const ctx = canvas.getContext('2d')!
       ctx.fillStyle = '#000'
       ctx.fillRect(0, 0, spec.width, spec.height)
@@ -217,9 +227,8 @@ export async function reencodeVideoWithClips(
         }
       }
 
-      // 자막 오버레이는 프로젝트(출력) 시간 기준
-      const overlay = hasOverlays ? overlayAt(overlays!, outTime) : null
-      if (overlay) drawOverlayText(ctx, overlay.text, spec.width, spec.height)
+      // 자막은 프로젝트(출력) 시간 기준
+      if (hasSubtitles) drawSubtitles(ctx, subtitles!, outTime, spec.width, spec.height)
 
       const outDuration = sample.duration / speed
       const out = new VideoSample(canvas, { timestamp: outTime, duration: outDuration })
@@ -234,6 +243,68 @@ export async function reencodeVideoWithClips(
   const audioToAdd = shift > 0 ? trim(audio, 0, Math.max(0, audio.duration - shift)) : audio
   await audioSource.add(audioToAdd)
   await output.finalize()
+
+  const buffer = output.target.buffer
+  if (!buffer) throw new Error('내보내기 결과를 생성하지 못했습니다.')
+  return new Blob([buffer], { type: 'video/mp4' })
+}
+
+/**
+ * 음원 + 정적 배경(색/이미지) + 자막으로 가사 영상을 만든다.
+ * 화면은 자막이 바뀌는 경계에서만 변하므로, 경계 구간마다 프레임 1장씩만 인코딩한다 (VFR).
+ */
+export async function renderBackgroundVideo(
+  audio: AudioBuffer,
+  spec: ProjectSpec,
+  background: ProjectBackground | null,
+  subtitles: Subtitle[],
+): Promise<Blob> {
+  await ensureFontsLoaded(subtitles)
+  const duration = audio.duration
+  const bgImage = background?.type === 'image' ? await createImageBitmap(background.file) : null
+
+  // 자막 시작/끝 경계로 구간을 나눈다
+  const cuts = new Set<number>([0, duration])
+  for (const sub of subtitles) {
+    if (sub.start < duration) cuts.add(Math.max(0, sub.start))
+    if (sub.end < duration) cuts.add(sub.end)
+  }
+  const boundaries = [...cuts].sort((a, b) => a - b)
+
+  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+  const videoSource = new VideoSampleSource({ codec: 'avc', bitrate: QUALITY_HIGH })
+  output.addVideoTrack(videoSource)
+  const audioSource = new AudioBufferSource({ codec: 'aac', bitrate: 128_000 })
+  output.addAudioTrack(audioSource)
+  await output.start()
+
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const t0 = boundaries[i]
+    const t1 = boundaries[i + 1]
+    if (t1 - t0 < 1e-4) continue
+    const canvas = makeCanvas(spec.width, spec.height)
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = background?.type === 'color' ? background.color : '#000'
+    ctx.fillRect(0, 0, spec.width, spec.height)
+    if (bgImage && background?.type === 'image') {
+      const scale =
+        background.fit === 'cover'
+          ? Math.max(spec.width / bgImage.width, spec.height / bgImage.height)
+          : Math.min(spec.width / bgImage.width, spec.height / bgImage.height)
+      const dw = bgImage.width * scale
+      const dh = bgImage.height * scale
+      ctx.drawImage(bgImage, (spec.width - dw) / 2, (spec.height - dh) / 2, dw, dh)
+    }
+    const mid = (t0 + t1) / 2
+    if (subtitlesAt(subtitles, mid).length > 0) drawSubtitles(ctx, subtitles, mid, spec.width, spec.height)
+    const sample = new VideoSample(canvas, { timestamp: t0, duration: t1 - t0 })
+    await videoSource.add(sample)
+    sample.close()
+  }
+
+  await audioSource.add(audio)
+  await output.finalize()
+  bgImage?.close()
 
   const buffer = output.target.buffer
   if (!buffer) throw new Error('내보내기 결과를 생성하지 못했습니다.')

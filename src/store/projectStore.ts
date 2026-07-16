@@ -3,7 +3,7 @@ import { makeClip, type Clip, type ClipProps, type VideoRange } from '../audio/t
 import { encodeWav } from '../audio/encodeWav'
 import { getAudioContext } from '../audio/decode'
 import type { ProjectSpec } from '../video/remux'
-import type { TextOverlay } from '../video/overlay'
+import { makeSubtitle, type Subtitle, type SubtitleStyle } from '../video/subtitle'
 
 /**
  * 프로젝트 저장소 (OPFS).
@@ -24,11 +24,17 @@ declare global {
   }
 }
 
+/** 가사 영상용 배경 (오디오 프로젝트 전용) */
+export type ProjectBackground =
+  | { type: 'color'; color: string }
+  | { type: 'image'; file: File; fit: 'cover' | 'contain' }
+
 export interface ProjectSnapshot {
   name: string
   spec: ProjectSpec | null
   crossfade: boolean
-  overlays: TextOverlay[]
+  subtitles: Subtitle[]
+  background: ProjectBackground | null
   bgm: { buffer: AudioBuffer; fileName: string } | null
   clips: Clip[]
   videoFiles: File[]
@@ -44,12 +50,15 @@ export interface ProjectListItem {
 }
 
 interface MetaJson {
-  version: 1
+  version: 1 | 2
   name: string
   updatedAt: number
   spec: ProjectSpec | null
   crossfade: boolean
-  overlays: TextOverlay[]
+  /** v1 시절 자막(스타일 없음). v2부터는 subtitles 사용 */
+  overlays?: { text: string; start: number; end: number }[]
+  subtitles?: { text: string; start: number; end: number; style: SubtitleStyle }[]
+  background?: { type: 'color'; color: string } | { type: 'image'; fit: 'cover' | 'contain' } | null
   bgm: { fileName: string } | null
   clips: { start: number; videoRange?: VideoRange; props?: ClipProps; audioKey: string }[]
   videoFiles: { name: string; type: string }[]
@@ -137,13 +146,25 @@ export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blo
 
     if (thumb) await writeFile(dir, 'thumb.png', thumb)
 
+    if (snap.background?.type === 'image') {
+      const bg = snap.background.file
+      if (!persistedFiles.has(bg) || !(await exists(dir, 'bg-image'))) {
+        await writeFile(dir, 'bg-image', bg)
+        persistedFiles.add(bg)
+      }
+    }
+
     const meta: MetaJson = {
-      version: 1,
+      version: 2,
       name: snap.name,
       updatedAt: Date.now(),
       spec: snap.spec,
       crossfade: snap.crossfade,
-      overlays: snap.overlays,
+      subtitles: snap.subtitles.map((s) => ({ text: s.text, start: s.start, end: s.end, style: s.style })),
+      background:
+        snap.background?.type === 'image'
+          ? { type: 'image', fit: snap.background.fit }
+          : snap.background ?? null,
       bgm: snap.bgm ? { fileName: snap.bgm.fileName } : null,
       clips: clipEntries,
       videoFiles: snap.videoFiles.map((f) => ({ name: f.name, type: f.type })),
@@ -197,11 +218,26 @@ export async function loadProject(id: string): Promise<ProjectSnapshot> {
     bgm = { buffer, fileName: meta.bgm.fileName }
   }
 
+  // 자막은 id 카운터 충돌을 피해 새로 발급한다 (v1 overlays는 기본 스타일로 승격)
+  const subtitles: Subtitle[] = (
+    meta.subtitles ?? meta.overlays?.map((o) => ({ ...o, style: undefined })) ?? []
+  ).map((sub) => makeSubtitle(sub.text, sub.start, sub.end, sub.style))
+
+  let background: ProjectBackground | null = null
+  if (meta.background?.type === 'color') background = meta.background
+  else if (meta.background?.type === 'image') {
+    const stored = await readFile(dir, 'bg-image')
+    const file = new File([stored], 'background', { type: stored.type })
+    persistedFiles.add(file)
+    background = { type: 'image', file, fit: meta.background.fit }
+  }
+
   return {
     name: meta.name,
     spec: meta.spec,
     crossfade: meta.crossfade,
-    overlays: meta.overlays,
+    subtitles,
+    background,
     bgm,
     clips,
     videoFiles,
