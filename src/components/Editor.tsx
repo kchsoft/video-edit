@@ -569,9 +569,11 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
   // 분할/undo 등으로 사라진 클립 id가 선택 목록에 남지 않게 정리한다.
   useEffect(() => {
     if (!clips) return
-    setSelectedClipIds((prev) =>
-      prev.every((id) => clips.some((c) => c.id === id)) ? prev : prev.filter((id) => clips.some((c) => c.id === id)),
-    )
+    setSelectedClipIds((prev) => {
+      const alive = new Set(clips.map((c) => c.id))
+      const next = prev.filter((id) => alive.has(id))
+      return next.length === prev.length ? prev : next
+    })
   }, [clips])
 
   // 비디오와 연결된 클립마다 썸네일을 하나씩 추출해 파형 위 클립 그립 바에 표시한다.

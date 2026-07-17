@@ -111,6 +111,8 @@ const loadedFonts = new Set<string>(['system'])
 
 /** 자막에 쓰인 폰트의 @font-face 등록 + 해당 글리프 로드를 보장한다 (프리뷰/내보내기 공용). */
 export async function ensureFontsLoaded(subtitles: Subtitle[]): Promise<void> {
+  // 폰트가 새로 로드되면 글리프 폭이 바뀔 수 있으니 줄바꿈 캐시를 비운다
+  wrapCache.clear()
   const keys = [...new Set(subtitles.map((s) => s.style.font))]
   for (const key of keys) {
     const font = SUBTITLE_FONTS.find((f) => f.key === key)
@@ -153,6 +155,8 @@ export function subtitleCss(style: SubtitleStyle, frameW: number, frameH: number
     lineHeight: 1.3,
     color: style.color,
     whiteSpace: 'pre-wrap',
+    // 공백 없는 긴 토큰(URL 등)도 캔버스 내보내기(wrapLines의 글자 단위 폴백)와 같게 줄바꿈되도록
+    overflowWrap: 'break-word',
     textAlign: h === 'left' ? 'left' : h === 'right' ? 'right' : 'center',
     pointerEvents: 'auto',
     cursor: 'grab',
@@ -227,7 +231,28 @@ function wrapLines(
     }
     flush()
   }
+  // 전부 공백뿐인 초과 폭 라인 등에서 빈 배열이 되면 이후 Math.max(...widths)가 -Infinity가 되므로 막는다
+  if (result.length === 0) result.push('')
   return result
+}
+
+// 줄바꿈 결과 캐시 — drawSubtitles는 내보내기 프레임마다 불리므로, 같은 (폰트|폭|텍스트)의
+// measureText 반복을 자막당 1회로 줄인다. 폰트 로드 시(ensureFontsLoaded) 비운다.
+const wrapCache = new Map<string, { lines: string[]; widths: number[] }>()
+
+function wrappedLines(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+): { lines: string[]; widths: number[] } {
+  const key = `${ctx.font}|${maxW}|${text}`
+  const hit = wrapCache.get(key)
+  if (hit) return hit
+  const lines = wrapLines(ctx, text, maxW)
+  const entry = { lines, widths: lines.map((line) => ctx.measureText(line).width) }
+  if (wrapCache.size > 300) wrapCache.clear()
+  wrapCache.set(key, entry)
+  return entry
 }
 
 /** 내보내기 프레임(캔버스)에 t 시점의 자막들을 그린다. */
@@ -245,8 +270,9 @@ export function drawSubtitles(
     ctx.font = `700 ${fontSize}px ${fontFamily(style.font)}`
     ctx.textBaseline = 'top'
 
-    const lines = wrapLines(ctx, sub.text, width * 0.92)
-    const widths = lines.map((line) => ctx.measureText(line).width)
+    // 프리뷰 DOM은 border-box(max-width 92%에 패딩 포함)라, 배경 박스가 있으면 실질 텍스트 폭이 좁아진다
+    const maxW = width * 0.92 - (style.background ? 2 * fontSize * 0.4 : 0)
+    const { lines, widths } = wrappedLines(ctx, sub.text, maxW)
     const blockW = Math.max(...widths)
     const blockH = lines.length * lineHeight
 

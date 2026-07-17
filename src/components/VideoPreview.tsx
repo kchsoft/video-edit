@@ -69,10 +69,12 @@ export function VideoPreview({
     return () => URL.revokeObjectURL(objectUrl)
   }, [background])
 
+  const p = activeClip ? clipProps(activeClip) : null
+  const clipSpeed = p?.speed ?? 1
+
   // 컷/재배치/배속 후에도 내보내기와 같은 프레임이 보이도록, 커서를 클립의 videoRange로
   // 원본(1x) 시간에 매핑한다. (프리뷰는 첫 번째 소스 파일만 표시하는 기존 한계 유지)
   const range = activeClip?.videoRange
-  const clipSpeed = activeClip ? clipProps(activeClip).speed : 1
   const sourceTime =
     activeClip && range && range.fileIndex === 0
       ? range.start + (cursor - activeClip.start) * clipSpeed
@@ -101,7 +103,6 @@ export function VideoPreview({
     return () => observer.disconnect()
   }, [])
 
-  const p = activeClip ? clipProps(activeClip) : null
   const rotation = p?.rotation ?? 0
   const fit = p?.fit ?? 'contain'
   const containerAspect = spec ? `${spec.width} / ${spec.height}` : '16 / 9'
