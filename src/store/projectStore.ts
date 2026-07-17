@@ -71,6 +71,8 @@ interface MetaJson {
 // 이 세션에서 이미 OPFS에 기록한 버퍼/파일 추적 — 변경된 것만 다시 쓴다.
 const bufferKeys = new WeakMap<AudioBuffer, string>()
 const persistedFiles = new WeakSet<File>()
+// 이미지 오버레이는 인덱스 기반 파일명(image-{n})이라, 삭제로 인덱스가 밀리면 같은 파일이라도 다시 기록해야 한다.
+const persistedImageNames = new WeakMap<File, string>()
 
 async function projectsRoot(): Promise<FileSystemDirectoryHandle> {
   const root = await navigator.storage.getDirectory()
@@ -158,9 +160,10 @@ export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blo
 
     for (let i = 0; i < snap.images.length; i++) {
       const img = snap.images[i].file
-      if (persistedFiles.has(img) && (await exists(dir, `image-${i}`))) continue
-      await writeFile(dir, `image-${i}`, img)
-      persistedFiles.add(img)
+      const name = `image-${i}`
+      if (persistedImageNames.get(img) === name && (await exists(dir, name))) continue
+      await writeFile(dir, name, img)
+      persistedImageNames.set(img, name)
     }
 
     if (snap.background?.type === 'image') {
@@ -188,10 +191,13 @@ export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blo
     }
     await writeFile(dir, 'meta.json', JSON.stringify(meta))
 
-    // 더 이상 참조되지 않는 클립 오디오 정리
+    // 더 이상 참조되지 않는 클립 오디오/이미지 정리
     const referenced = new Set(clipEntries.map((c) => `audio-${c.audioKey}.wav`))
     for await (const name of dir.keys()) {
       if (name.startsWith('audio-') && !referenced.has(name)) {
+        await dir.removeEntry(name).catch(() => {})
+      }
+      if (name.startsWith('image-') && Number(name.slice('image-'.length)) >= snap.images.length) {
         await dir.removeEntry(name).catch(() => {})
       }
     }
@@ -263,7 +269,7 @@ export async function loadProject(id: string): Promise<ProjectSnapshot> {
   for (let i = 0; i < (meta.images?.length ?? 0); i++) {
     const stored = await readFile(dir, `image-${i}`)
     const file = new File([stored], `image-${i}`, { type: stored.type })
-    persistedFiles.add(file)
+    persistedImageNames.set(file, `image-${i}`)
     images.push({ ...makeImageOverlay(file), ...meta.images![i] })
   }
 

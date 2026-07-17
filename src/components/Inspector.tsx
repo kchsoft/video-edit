@@ -484,7 +484,14 @@ function ProjectPanel(props: Props) {
               <span className="inspector-value">{bgmGainDb > 0 ? `+${bgmGainDb}` : bgmGainDb} dB</span>
             </label>
             <div className="inspector-row">
-              <Button disabled={bgmGainDb === 0} onClick={() => props.onBgmGain(Math.pow(10, bgmGainDb / 20))}>
+              <Button
+                disabled={bgmGainDb === 0}
+                onClick={() => {
+                  // 적용은 버퍼에 파괴적으로 반영되므로, 중복 적용을 막기 위해 슬라이더를 0으로 되돌린다
+                  props.onBgmGain(Math.pow(10, bgmGainDb / 20))
+                  setBgmGainDb(0)
+                }}
+              >
                 볼륨 적용
               </Button>
               <Button onClick={props.onRemoveBgm}>✕ 제거</Button>

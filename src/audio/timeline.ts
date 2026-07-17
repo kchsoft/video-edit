@@ -73,10 +73,13 @@ export function makeClip(
   return { id: nextId++, buffer, start, videoRange, props, outTransition }
 }
 
-/** videoRange를 클립 내 상대 구간 [a, b)만큼 잘라낸 결과로 좁힌다. */
-function sliceVideoRange(videoRange: VideoRange | undefined, a: number, b: number): VideoRange | undefined {
-  if (!videoRange) return undefined
-  return { start: videoRange.start + a, end: videoRange.start + b, fileIndex: videoRange.fileIndex }
+/** videoRange를 클립 내 상대 구간 [a, b)만큼 잘라낸 결과로 좁힌다.
+ *  a, b는 타임라인(출력) 시간 오프셋이므로, 배속 클립은 speed를 곱해 원본(1x) 시간으로 환산한다. */
+function sliceVideoRange(clip: Clip, a: number, b: number): VideoRange | undefined {
+  const vr = clip.videoRange
+  if (!vr) return undefined
+  const speed = clipProps(clip).speed
+  return { start: vr.start + a * speed, end: vr.start + b * speed, fileIndex: vr.fileIndex }
 }
 
 const EPS = 1e-6
@@ -104,11 +107,11 @@ export function cutRange(clips: Clip[], s: number, e: number): Clip[] {
       continue
     }
     if (s > cs + EPS) {
-      out.push(makeClip(trim(clip.buffer, 0, s - cs), cs, sliceVideoRange(clip.videoRange, 0, s - cs), clip.props))
+      out.push(makeClip(trim(clip.buffer, 0, s - cs), cs, sliceVideoRange(clip, 0, s - cs), clip.props))
     }
     if (e < ce - EPS) {
       out.push(
-        makeClip(trim(clip.buffer, e - cs, ce - cs), e, sliceVideoRange(clip.videoRange, e - cs, ce - cs), clip.props, clip.outTransition),
+        makeClip(trim(clip.buffer, e - cs, ce - cs), e, sliceVideoRange(clip, e - cs, ce - cs), clip.props, clip.outTransition),
       )
     }
   }
@@ -176,8 +179,8 @@ export function splitAt(clips: Clip[], t: number): Clip[] {
       const ce = clipEnd(clip)
       if (t <= cs + EPS || t >= ce - EPS) return [clip]
       return [
-        makeClip(trim(clip.buffer, 0, t - cs), cs, sliceVideoRange(clip.videoRange, 0, t - cs), clip.props),
-        makeClip(trim(clip.buffer, t - cs, ce - cs), t, sliceVideoRange(clip.videoRange, t - cs, ce - cs), clip.props, clip.outTransition),
+        makeClip(trim(clip.buffer, 0, t - cs), cs, sliceVideoRange(clip, 0, t - cs), clip.props),
+        makeClip(trim(clip.buffer, t - cs, ce - cs), t, sliceVideoRange(clip, t - cs, ce - cs), clip.props, clip.outTransition),
       ]
     }),
   )
@@ -199,7 +202,7 @@ export function copyRange(clips: Clip[], s: number, e: number): Clip[] {
       makeClip(
         trim(clip.buffer, is - clip.start, ie - clip.start),
         is - s,
-        sliceVideoRange(clip.videoRange, is - clip.start, ie - clip.start),
+        sliceVideoRange(clip, is - clip.start, ie - clip.start),
         clip.props,
         ie >= clipEnd(clip) - EPS ? clip.outTransition : undefined,
       ),

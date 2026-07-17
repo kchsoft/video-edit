@@ -107,7 +107,11 @@ export function TimelineBar(props: Props) {
         </label>
         <Button
           disabled={gainDb === 0}
-          onClick={() => props.onGain(Math.pow(10, gainDb / 20))}
+          onClick={() => {
+            // 적용은 버퍼에 파괴적으로 반영되므로, 중복 적용을 막기 위해 슬라이더를 0으로 되돌린다
+            props.onGain(Math.pow(10, gainDb / 20))
+            setGainDb(0)
+          }}
           title={props.hasSelection ? '선택 구간에 볼륨 적용' : '전체에 볼륨 적용'}
         >
           적용{props.hasSelection ? ' (선택)' : ' (전체)'}

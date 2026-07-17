@@ -552,7 +552,10 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     // 3) 그립 바 드래그 → 클립 이동 (멀티 선택에 포함된 클립이면 함께 이동)
     const grip = clipAtGrip(e.clientX, e.clientY)
     if (grip) {
-      const ids = selectedIds.includes(grip.id) && selectedIds.length > 1 ? selectedIds : [grip.id]
+      // 분할/undo로 사라진 클립 id가 선택 목록에 남아 있을 수 있으니 실제 존재하는 것만 이동한다
+      const ids = (selectedIds.includes(grip.id) && selectedIds.length > 1 ? selectedIds : [grip.id]).filter(
+        (id) => clips.some((c) => c.id === id),
+      )
       if (!selectedIds.includes(grip.id)) onSelectClip?.(grip.id, false)
       const movingSet = new Set(ids)
       const grabT = pxToTime(e.clientX)

@@ -566,6 +566,14 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     }
   }, [duration, stopPlayback])
 
+  // 분할/undo 등으로 사라진 클립 id가 선택 목록에 남지 않게 정리한다.
+  useEffect(() => {
+    if (!clips) return
+    setSelectedClipIds((prev) =>
+      prev.every((id) => clips.some((c) => c.id === id)) ? prev : prev.filter((id) => clips.some((c) => c.id === id)),
+    )
+  }, [clips])
+
   // 비디오와 연결된 클립마다 썸네일을 하나씩 추출해 파형 위 클립 그립 바에 표시한다.
   useEffect(() => {
     if (!clips) return
@@ -666,6 +674,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       if (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range') return
       if (exportOpen || exporting || shortcutsOpen || tourOpen) return
       const mod = e.metaKey || e.ctrlKey
+      // 가사 타이밍 찍기 중엔 편집 단축키를 막는다 (Backspace는 가사 패널의 '한 줄 되돌리기')
+      if (lyricsMode && (mod || e.key === 'Delete' || e.key === 'Backspace')) return
       if (e.code === 'Space') {
         e.preventDefault()
         playPause()
@@ -726,7 +736,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [playPause, undo, redo, selection, clipboard, cutSelection, splitAtCursor, copySelection, pasteClipboard, selectedSubtitleId, removeSubtitle, selectedClipIds, deleteSelectedClips, nudgeCursor, selectAll, duration, stopPlayback, exportOpen, exporting, shortcutsOpen, tourOpen])
+  }, [playPause, undo, redo, selection, clipboard, cutSelection, splitAtCursor, copySelection, pasteClipboard, selectedSubtitleId, removeSubtitle, selectedClipIds, deleteSelectedClips, nudgeCursor, selectAll, duration, stopPlayback, exportOpen, exporting, shortcutsOpen, tourOpen, lyricsMode])
 
   // 코치마크 투어: 클립이 처음 로드됐을 때 1회만 (완료/스킵 후 재표시 안 함)
   const tourShownRef = useRef(false)

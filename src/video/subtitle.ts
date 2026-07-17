@@ -186,6 +186,50 @@ export function subtitleCss(style: SubtitleStyle, frameW: number, frameH: number
   return css
 }
 
+/** 프리뷰 DOM(max-width 92%, pre-wrap)과 같은 폭에서 줄바꿈되도록 텍스트를 캔버스 기준으로 감싼다.
+ *  공백 단위로 채우고, 한 단어(공백 없는 한국어 문장 등)가 폭을 넘으면 글자 단위로 쪼갠다. */
+function wrapLines(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+): string[] {
+  const result: string[] = []
+  for (const raw of text.split('\n')) {
+    if (ctx.measureText(raw).width <= maxW) {
+      result.push(raw)
+      continue
+    }
+    let cur = ''
+    const flush = () => {
+      if (cur) {
+        result.push(cur)
+        cur = ''
+      }
+    }
+    for (const word of raw.split(' ')) {
+      const candidate = cur ? `${cur} ${word}` : word
+      if (ctx.measureText(candidate).width <= maxW) {
+        cur = candidate
+      } else if (ctx.measureText(word).width > maxW) {
+        flush()
+        for (const ch of word) {
+          if (cur && ctx.measureText(cur + ch).width > maxW) {
+            result.push(cur)
+            cur = ch
+          } else {
+            cur += ch
+          }
+        }
+      } else {
+        flush()
+        cur = word
+      }
+    }
+    flush()
+  }
+  return result
+}
+
 /** 내보내기 프레임(캔버스)에 t 시점의 자막들을 그린다. */
 export function drawSubtitles(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -201,7 +245,7 @@ export function drawSubtitles(
     ctx.font = `700 ${fontSize}px ${fontFamily(style.font)}`
     ctx.textBaseline = 'top'
 
-    const lines = sub.text.split('\n')
+    const lines = wrapLines(ctx, sub.text, width * 0.92)
     const widths = lines.map((line) => ctx.measureText(line).width)
     const blockW = Math.max(...widths)
     const blockH = lines.length * lineHeight
