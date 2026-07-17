@@ -14,8 +14,11 @@ import { Button, Select } from '../ui'
 import { DropZone } from './DropZone'
 
 interface Props {
-  /** 선택된 클립 (자막 선택보다 우선순위 낮음) */
+  /** 선택된 클립 (자막 선택보다 우선순위 낮음). 멀티 선택 시에는 null. */
   clip: Clip | null
+  /** 선택된 클립 수 — 2개 이상이면 멀티 선택 패널을 보여준다 */
+  multiClipCount?: number
+  onDeleteSelectedClips?: () => void
   /** 선택된 자막 — 있으면 자막 패널 표시 */
   subtitle: Subtitle | null
   spec: ProjectSpec | null
@@ -82,12 +85,29 @@ export function Inspector(props: Props) {
     <aside className="inspector">
       {props.subtitle ? (
         <SubtitlePanel key={props.subtitle.id} {...props} subtitle={props.subtitle} />
+      ) : (props.multiClipCount ?? 0) > 1 ? (
+        <MultiClipPanel count={props.multiClipCount!} onDelete={props.onDeleteSelectedClips} />
       ) : props.clip ? (
         <ClipPanel key={props.clip.id} {...props} clip={props.clip} />
       ) : (
         <ProjectPanel {...props} />
       )}
     </aside>
+  )
+}
+
+/** 클립 여러 개 선택 시: 개수 안내 + 일괄 동작 */
+function MultiClipPanel({ count, onDelete }: { count: number; onDelete?: () => void }) {
+  return (
+    <div className="inspector-section">
+      <h3 className="inspector-title">클립 {count}개 선택됨</h3>
+      <p className="inspector-hint">
+        위쪽 파란 손잡이를 끌면 선택한 클립이 함께 움직여요. Shift+클릭으로 선택을 더하거나 뺄 수 있어요.
+      </p>
+      <Button variant="danger" onClick={onDelete} title="선택한 클립 삭제 (Delete)">
+        🗑 선택한 클립 삭제
+      </Button>
+    </div>
   )
 }
 
