@@ -14,8 +14,9 @@ import {
   mapFade,
   mapGain,
   mapReverse,
-  moveClip,
+  moveClips,
   normalize,
+  removeClips,
   rippleDelete,
   splitAt,
   totalDuration,
@@ -50,6 +51,8 @@ import { makeImageOverlay, type ImageOverlay } from '../video/imageOverlay'
 import { timeStretch } from '../audio/timestretch'
 import { Button, ThemeToggle, useToast } from '../ui'
 import { loadProject, saveProject, type ProjectBackground, type ProjectSnapshot } from '../store/projectStore'
+import { CoachMarks, COACH_STEPS, isTourDone, markTourDone } from './CoachMarks'
+import { ShortcutsDialog } from './ShortcutsDialog'
 
 const MAX_HISTORY = 30
 
@@ -71,7 +74,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
   const [videoFiles, setVideoFiles] = useState<File[]>([])
   const [thumbnails, setThumbnails] = useState<Map<number, ImageBitmap>>(new Map())
   const [projectSpec, setProjectSpec] = useState<ProjectSpec | null>(null)
-  const [selectedClipId, setSelectedClipId] = useState<number | null>(null)
+  const [selectedClipIds, setSelectedClipIds] = useState<number[]>([])
   const [subtitles, setSubtitles] = useState<Subtitle[]>([])
   const [selectedSubtitleId, setSelectedSubtitleId] = useState<number | null>(null)
   const [background, setBackground] = useState<ProjectBackground | null>(null)
@@ -89,6 +92,9 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
   const [exporting, setExporting] = useState(false)
   const [error, setError] = useState('')
   const [clipboard, setClipboard] = useState<Clip[]>([])
+  const [snap, setSnap] = useState(true)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [tourOpen, setTourOpen] = useState(false)
 
   const historyRef = useRef<Clip[][]>([])
   const futureRef = useRef<Clip[][]>([])
@@ -133,7 +139,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         } else {
           setProjectSpec(null)
         }
-        setSelectedClipId(null)
+        setSelectedClipIds([])
         setSelectedSubtitleId(null)
         setBgm(null)
         setSubtitles([])
@@ -208,7 +214,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       const sub = makeSubtitle(text.trim(), start, end, lastStyle)
       setSubtitles((prev) => [...prev, sub])
       setSelectedSubtitleId(sub.id)
-      setSelectedClipId(null)
+      setSelectedClipIds([])
     },
     [selection, cursor, subtitles],
   )
@@ -226,15 +232,19 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     setSubtitles((prev) => prev.map((o) => (o.id === id ? { ...o, style: { ...o.style, ...partial } } : o)))
   }, [])
 
-  /** 클립/자막 선택은 상호 배타적이다. */
-  const selectClip = useCallback((id: number | null) => {
-    setSelectedClipId(id)
+  /** 클립/자막 선택은 상호 배타적이다. additive=true면 Shift 클릭으로 집합에 토글. */
+  const selectClip = useCallback((id: number | null, additive?: boolean) => {
+    setSelectedClipIds((cur) => {
+      if (id === null) return []
+      if (additive) return cur.includes(id) ? cur.filter((v) => v !== id) : [...cur, id]
+      return [id]
+    })
     if (id !== null) setSelectedSubtitleId(null)
   }, [])
 
   const selectSubtitle = useCallback((id: number | null) => {
     setSelectedSubtitleId(id)
-    if (id !== null) setSelectedClipId(null)
+    if (id !== null) setSelectedClipIds([])
   }, [])
 
   const addImage = useCallback((file: File) => {
@@ -524,6 +534,38 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     setCursor(at + span)
   }, [clipboard, cursor, applyEdit])
 
+  /** 선택된 클립들을 삭제한다 (자리는 빈 공간으로, undo 가능). */
+  const deleteSelectedClips = useCallback(() => {
+    if (selectedClipIds.length === 0) return
+    applyEdit((cl) => removeClips(cl, selectedClipIds), { clearSelection: false })
+    setSelectedClipIds([])
+  }, [selectedClipIds, applyEdit])
+
+  /** 멀티 선택 드래그: 선택된 클립들을 delta초만큼 함께 이동 */
+  const moveSelectedClips = useCallback(
+    (ids: number[], delta: number) => {
+      applyEdit((cl) => moveClips(cl, ids, delta), { clearSelection: false })
+    },
+    [applyEdit],
+  )
+
+  /** 커서를 delta초만큼 이동 (←/→ 단축키) */
+  const nudgeCursor = useCallback(
+    (delta: number) => {
+      stopPlayback()
+      setCursor((c) => Math.min(duration, Math.max(0, c + delta)))
+    },
+    [stopPlayback, duration],
+  )
+
+  /** ⌘A: 타임라인 전체를 구간 선택 */
+  const selectAll = useCallback(() => {
+    if (duration > 0) {
+      stopPlayback()
+      setSelection({ start: 0, end: duration })
+    }
+  }, [duration, stopPlayback])
+
   // 비디오와 연결된 클립마다 썸네일을 하나씩 추출해 파형 위 클립 그립 바에 표시한다.
   useEffect(() => {
     if (!clips) return
@@ -616,25 +658,35 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     return () => window.clearTimeout(saveTimerRef.current)
   }, [clips, subtitles, images, background, bgm, projectSpec, projectName, videoFiles, loading, projectId, makeThumbBlob])
 
-  // 키보드 단축키
+  // 키보드 단축키 — 입력 요소·다이얼로그·투어가 열려 있으면 건드리지 않는다
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement
+      if (target.isContentEditable || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return
       if (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range') return
+      if (exportOpen || exporting || shortcutsOpen || tourOpen) return
+      const mod = e.metaKey || e.ctrlKey
       if (e.code === 'Space') {
         e.preventDefault()
         playPause()
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      } else if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         if (e.shiftKey) redo()
         else undo()
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'e') {
+      } else if (mod && e.key.toLowerCase() === 'e') {
         e.preventDefault()
         splitAtCursor()
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selection) {
+      } else if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        selectAll()
+      } else if (mod && e.key.toLowerCase() === 'c' && selection) {
         e.preventDefault()
         copySelection()
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v' && clipboard.length > 0) {
+      } else if (mod && e.key.toLowerCase() === 'x' && selection) {
+        e.preventDefault()
+        copySelection()
+        cutSelection()
+      } else if (mod && e.key.toLowerCase() === 'v' && clipboard.length > 0) {
         e.preventDefault()
         pasteClipboard()
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
@@ -643,17 +695,50 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedSubtitleId !== null) {
         e.preventDefault()
         removeSubtitle(selectedSubtitleId)
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedClipIds.length > 0) {
+        e.preventDefault()
+        deleteSelectedClips()
+      } else if (e.key === 'ArrowLeft' && !mod) {
+        e.preventDefault()
+        nudgeCursor(e.shiftKey ? -5 : -1)
+      } else if (e.key === 'ArrowRight' && !mod) {
+        e.preventDefault()
+        nudgeCursor(e.shiftKey ? 5 : 1)
+      } else if (e.key === 'Home') {
+        e.preventDefault()
+        stopPlayback()
+        setCursor(0)
+      } else if (e.key === 'End') {
+        e.preventDefault()
+        stopPlayback()
+        setCursor(duration)
+      } else if (e.key.toLowerCase() === 's' && !mod) {
+        setSnap((v) => !v)
+      } else if (e.key.toLowerCase() === 'l' && !mod) {
+        setLoop((v) => !v)
+      } else if (e.key === '?') {
+        setShortcutsOpen(true)
       } else if (e.key === 'Escape') {
-        setSelectedClipId(null)
+        setSelectedClipIds([])
         setSelectedSubtitleId(null)
         setSelection(null)
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [playPause, undo, redo, selection, clipboard, cutSelection, splitAtCursor, copySelection, pasteClipboard, selectedSubtitleId, removeSubtitle])
+  }, [playPause, undo, redo, selection, clipboard, cutSelection, splitAtCursor, copySelection, pasteClipboard, selectedSubtitleId, removeSubtitle, selectedClipIds, deleteSelectedClips, nudgeCursor, selectAll, duration, stopPlayback, exportOpen, exporting, shortcutsOpen, tourOpen])
 
-  const selectedClip = clips?.find((c) => c.id === selectedClipId) ?? null
+  // 코치마크 투어: 클립이 처음 로드됐을 때 1회만 (완료/스킵 후 재표시 안 함)
+  const tourShownRef = useRef(false)
+  useEffect(() => {
+    if (loading || !clips || tourShownRef.current || isTourDone()) return
+    tourShownRef.current = true
+    const t = window.setTimeout(() => setTourOpen(true), 400)
+    return () => window.clearTimeout(t)
+  }, [loading, clips])
+
+  const selectedClip =
+    selectedClipIds.length === 1 ? (clips?.find((c) => c.id === selectedClipIds[0]) ?? null) : null
   const selectedSubtitle = subtitles.find((o) => o.id === selectedSubtitleId) ?? null
   const activeClip = clips?.find((c) => cursor >= c.start && cursor < clipEnd(c)) ?? null
   const canExportMp4 = videoFiles.length > 0 || subtitles.length > 0 || background !== null || images.length > 0
@@ -663,6 +748,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
 
   return (
     <div className="app">
+      <div className="narrow-notice">화면이 좁아요 — 1280px 이상 창에서 편하게 쓸 수 있어요.</div>
       <div className="app-header">
         <Button variant="ghost" onClick={onBack} title="홈으로">
           ←
@@ -743,6 +829,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
             ) : (
               <Inspector
                 clip={selectedClip}
+                multiClipCount={selectedClipIds.length}
+                onDeleteSelectedClips={deleteSelectedClips}
                 subtitle={selectedSubtitle}
                 spec={projectSpec}
                 hasVideo={videoFiles.length > 0}
@@ -777,6 +865,9 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
             canRedo={futureSize > 0}
             canSplit={canSplitAt(clips, cursor)}
             canPaste={clipboard.length > 0}
+            snap={snap}
+            onToggleSnap={() => setSnap((v) => !v)}
+            onShowShortcuts={() => setShortcutsOpen(true)}
             onFile={openFile}
             onAddFile={addFile}
             onCut={cutSelection}
@@ -811,7 +902,8 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
             cursor={cursor}
             resetKey={loadCount}
             thumbnails={thumbnails}
-            selectedClipId={selectedClipId}
+            selectedClipIds={selectedClipIds}
+            snapEnabled={snap}
             subtitles={subtitles}
             selectedSubtitleId={selectedSubtitleId}
             onSelect={(sel) => {
@@ -823,9 +915,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
               stopPlayback()
               setCursor(t)
             }}
-            onMoveClip={(id, newStart) =>
-              applyEdit((cl) => moveClip(cl, id, newStart), { clearSelection: false })
-            }
+            onMoveClips={moveSelectedClips}
             onSelectClip={selectClip}
             onSelectSubtitle={selectSubtitle}
             onChangeSubtitleTime={(id, start, end) => updateSubtitle(id, { start, end })}
@@ -853,6 +943,16 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
               if (exportSignalRef.current) exportSignalRef.current.cancelled = true
             }}
           />
+          <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+          {tourOpen && (
+            <CoachMarks
+              steps={COACH_STEPS}
+              onFinish={() => {
+                markTourDone()
+                setTourOpen(false)
+              }}
+            />
+          )}
         </>
       ) : (
         <>

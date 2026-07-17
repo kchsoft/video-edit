@@ -42,7 +42,7 @@ export function TransportBar({ playing, loop, cursor, duration, selection, onPla
           {formatTime(selection.end - selection.start)})
         </span>
       )}
-      <span className="hint">드래그: 구간 선택 · 클립 상단 바 드래그: 이동 · ⌃/⌘+스크롤: 줌 · Space: 재생</span>
+      <span className="hint">드래그: 구간 선택 · Shift+클릭: 클립 멀티 선택 · ⌃/⌘+스크롤: 줌 · ?: 단축키</span>
     </div>
   )
 }

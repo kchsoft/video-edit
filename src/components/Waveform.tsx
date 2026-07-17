@@ -15,15 +15,19 @@ interface Props {
   resetKey: number
   /** 비디오와 연결된 클립의 썸네일. clip.id로 조회한다. */
   thumbnails?: Map<number, ImageBitmap>
-  /** 선택된 클립 (속성 패널과 연동). 강조 테두리로 표시된다. */
-  selectedClipId?: number | null
+  /** 선택된 클립들 (속성 패널과 연동). 강조 테두리로 표시된다. */
+  selectedClipIds?: number[]
+  /** 드래그 시 클립/자막 경계에 자석처럼 붙이기 */
+  snapEnabled?: boolean
   /** 자막 트랙 (있으면 눈금 아래에 레인이 나타난다) */
   subtitles?: Subtitle[]
   selectedSubtitleId?: number | null
   onSelect: (selection: Selection | null) => void
   onSeek: (seconds: number) => void
-  onMoveClip: (id: number, newStart: number) => void
-  onSelectClip?: (id: number | null) => void
+  /** 선택된 클립들을 delta초만큼 함께 이동 */
+  onMoveClips: (ids: number[], delta: number) => void
+  /** additive=true면 Shift/⌘ 클릭으로 선택 집합에 토글 */
+  onSelectClip?: (id: number | null, additive?: boolean) => void
   onSelectSubtitle?: (id: number | null) => void
   /** 자막 블록 드래그/리사이즈 (라이브 반영) */
   onChangeSubtitleTime?: (id: number, start: number, end: number) => void
@@ -79,16 +83,25 @@ interface View {
   pps: number // 1초당 픽셀 (줌 레벨)
 }
 
-export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selectedClipId, subtitles, selectedSubtitleId, onSelect, onSeek, onMoveClip, onSelectClip, onSelectSubtitle, onChangeSubtitleTime }: Props) {
+/** 드래그 중인 클립 집합의 미리보기 상태 */
+interface ClipDrag {
+  ids: number[]
+  delta: number
+  /** 스냅이 걸린 시각 — 가이드라인으로 표시 */
+  snapLine: number | null
+}
+
+export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selectedClipIds, snapEnabled = true, subtitles, selectedSubtitleId, onSelect, onSeek, onMoveClips, onSelectClip, onSelectSubtitle, onChangeSubtitleTime }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   // null = 전체 파형이 화면에 맞도록 자동 조정
   const [view, setView] = useState<View | null>(null)
-  const [dragClip, setDragClip] = useState<{ id: number; start: number } | null>(null)
+  const [dragClip, setDragClip] = useState<ClipDrag | null>(null)
   // draw()가 계산한 실제(클램프된) 뷰. 마우스/휠 핸들러가 좌표 변환에 사용한다.
   const geomRef = useRef({ offset: 0, pps: 1, width: 1, duration: 1, laneH: 0 })
   const dragClipRef = useRef<typeof dragClip>(null)
   dragClipRef.current = dragClip
+  const selectedIds = selectedClipIds ?? []
 
   useEffect(() => setView(null), [resetKey])
 
@@ -156,15 +169,16 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     ctx.fillRect(0, mid, width, 1)
 
     // 클립 (드래그 중이면 미리보기 위치 사용)
+    const dragging = dragClip ? new Set(dragClip.ids) : null
     for (const clip of clips) {
-      const start = dragClip && dragClip.id === clip.id ? dragClip.start : clip.start
+      const start = dragging?.has(clip.id) ? clip.start + dragClip!.delta : clip.start
       const dur = clip.buffer.duration
       const x0 = timeToX(start)
       const x1 = timeToX(start + dur)
       if (x1 < 0 || x0 > width) continue
 
       // 클립 몸체 배경 + 테두리 (선택된 클립은 포인트 색 강조)
-      const isSelected = clip.id === selectedClipId
+      const isSelected = selectedIds.includes(clip.id)
       ctx.fillStyle = pal.clipBg
       ctx.fillRect(x0, waveTop, x1 - x0, waveHeight)
       ctx.strokeStyle = isSelected ? pal.grip : pal.clipBorder
@@ -173,7 +187,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       ctx.lineWidth = 1
 
       // 그립 바 (이동 핸들)
-      const active = dragClip?.id === clip.id
+      const active = dragging?.has(clip.id) ?? false
       ctx.fillStyle = active ? pal.gripActive : pal.grip
       ctx.fillRect(x0, gripTop, x1 - x0, GRIP_HEIGHT)
       ctx.fillStyle = pal.gripDots
@@ -271,11 +285,23 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       ctx.fillRect(sx1 - 0.5, RULER_HEIGHT, 1, height - RULER_HEIGHT)
     }
 
+    // 스냅 가이드라인 (드래그 중 스냅이 걸린 지점)
+    if (dragClip && dragClip.snapLine !== null) {
+      const gx = timeToX(dragClip.snapLine)
+      ctx.strokeStyle = pal.gripActive
+      ctx.setLineDash([4, 3])
+      ctx.beginPath()
+      ctx.moveTo(gx + 0.5, RULER_HEIGHT)
+      ctx.lineTo(gx + 0.5, height)
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+
     // 재생 커서
     const cursorX = timeToX(cursor)
     ctx.fillStyle = pal.cursor
     ctx.fillRect(cursorX - 0.5, RULER_HEIGHT, 1.5, height - RULER_HEIGHT)
-  }, [clips, selection, cursor, view, dragClip, thumbnails, selectedClipId, subtitles, selectedSubtitleId])
+  }, [clips, selection, cursor, view, dragClip, thumbnails, selectedIds, subtitles, selectedSubtitleId])
 
   useEffect(() => {
     draw()
@@ -330,30 +356,87 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     [clips, pxToTime],
   )
 
-  /** 다른 클립 가장자리와 0초에 스냅 */
-  const snapStart = useCallback(
-    (start: number, dur: number, excludeId: number): number => {
-      const tol = SNAP_PX / geomRef.current.pps
-      const candidates = [0]
+  /** 그립 아래(썸네일/파형) 영역에서 클립을 찾는다. Shift 클릭 토글용. */
+  const clipAtBody = useCallback(
+    (clientX: number, clientY: number): Clip | null => {
+      const rect = canvasRef.current!.getBoundingClientRect()
+      const y = clientY - rect.top
+      const bodyTop = RULER_HEIGHT + geomRef.current.laneH + GRIP_HEIGHT
+      if (y < bodyTop) return null
+      const t = pxToTime(clientX)
+      return clips.find((c) => t >= c.start && t <= clipEnd(c)) ?? null
+    },
+    [clips, pxToTime],
+  )
+
+  /** 이동 중이 아닌 클립들의 경계 + 0초 + 커서를 스냅 후보로 모은다. */
+  const snapCandidates = useCallback(
+    (excludeIds: Set<number>): number[] => {
+      const candidates = [0, cursor]
       for (const c of clips) {
-        if (c.id === excludeId) continue
+        if (excludeIds.has(c.id)) continue
         candidates.push(c.start, clipEnd(c))
       }
-      let best = start
+      if (subtitles) {
+        for (const s of subtitles) candidates.push(s.start, s.end)
+      }
+      return candidates
+    },
+    [clips, cursor, subtitles],
+  )
+
+  /** 이동 delta를 스냅 후보에 맞춰 보정한다. 걸린 지점(가이드라인용)도 돌려준다. */
+  const snapDelta = useCallback(
+    (rawDelta: number, anchor: Clip, movingIds: Set<number>): { delta: number; line: number | null } => {
+      if (!snapEnabled) return { delta: rawDelta, line: null }
+      const tol = SNAP_PX / geomRef.current.pps
+      const candidates = snapCandidates(movingIds)
+      const start = anchor.start + rawDelta
+      const end = clipEnd(anchor) + rawDelta
+      let best = rawDelta
       let bestDist = tol
+      let line: number | null = null
       for (const cand of candidates) {
         if (Math.abs(cand - start) < bestDist) {
-          best = cand
+          best = rawDelta + (cand - start)
           bestDist = Math.abs(cand - start)
+          line = cand
         }
-        if (Math.abs(cand - (start + dur)) < bestDist) {
-          best = cand - dur
-          bestDist = Math.abs(cand - (start + dur))
+        if (Math.abs(cand - end) < bestDist) {
+          best = rawDelta + (cand - end)
+          bestDist = Math.abs(cand - end)
+          line = cand
         }
       }
-      return Math.max(0, best)
+      return { delta: best, line }
     },
-    [clips],
+    [snapEnabled, snapCandidates],
+  )
+
+  /** 자막 드래그용: 시각 하나를 후보(0/커서/클립 경계/다른 자막 경계)에 스냅한다. */
+  const snapTime = useCallback(
+    (t: number, excludeSubId: number): number => {
+      if (!snapEnabled) return t
+      const tol = SNAP_PX / geomRef.current.pps
+      const candidates = [0, cursor]
+      for (const c of clips) candidates.push(c.start, clipEnd(c))
+      if (subtitles) {
+        for (const s of subtitles) {
+          if (s.id === excludeSubId) continue
+          candidates.push(s.start, s.end)
+        }
+      }
+      let best = t
+      let bestDist = tol
+      for (const cand of candidates) {
+        if (Math.abs(cand - t) < bestDist) {
+          best = cand
+          bestDist = Math.abs(cand - t)
+        }
+      }
+      return best
+    },
+    [snapEnabled, clips, cursor, subtitles],
   )
 
   /** 선택 영역 가장자리 근처면 반대쪽 끝(고정점)을 돌려준다. */
@@ -393,7 +476,16 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
   )
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    // 0) 자막 레인: 블록 선택/이동/리사이즈
+    // 0) Shift/⌘ 클릭 → 클립 멀티 선택 토글 (그립·몸체 어디든)
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      const hit = clipAtGrip(e.clientX, e.clientY) ?? clipAtBody(e.clientX, e.clientY)
+      if (hit) {
+        onSelectClip?.(hit.id, true)
+        return
+      }
+    }
+
+    // 1) 자막 레인: 블록 선택/이동/리사이즈
     const subHit = subtitleAt(e.clientX, e.clientY)
     if (subHit) {
       const { sub, edge } = subHit
@@ -404,13 +496,22 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       const handleMove = (ev: MouseEvent) => {
         const t = pxToTime(ev.clientX)
         if (edge === 'start') {
-          onChangeSubtitleTime?.(sub.id, Math.max(0, Math.min(t, orig.end - MIN)), orig.end)
+          const snapped = snapTime(t, sub.id)
+          onChangeSubtitleTime?.(sub.id, Math.max(0, Math.min(snapped, orig.end - MIN)), orig.end)
         } else if (edge === 'end') {
-          onChangeSubtitleTime?.(sub.id, orig.start, Math.max(orig.start + MIN, t))
+          const snapped = snapTime(t, sub.id)
+          onChangeSubtitleTime?.(sub.id, orig.start, Math.max(orig.start + MIN, snapped))
         } else {
           const delta = t - grabT
-          const start = Math.max(0, orig.start + delta)
-          onChangeSubtitleTime?.(sub.id, start, start + (orig.end - orig.start))
+          let start = Math.max(0, orig.start + delta)
+          const len = orig.end - orig.start
+          // 양쪽 끝 중 더 가깝게 걸리는 쪽으로 스냅
+          const s1 = snapTime(start, sub.id)
+          const s2 = snapTime(start + len, sub.id) - len
+          if (Math.abs(s1 - start) <= Math.abs(s2 - start)) start = s1
+          else start = s2
+          start = Math.max(0, start)
+          onChangeSubtitleTime?.(sub.id, start, start + len)
         }
       }
       const handleUp = () => {
@@ -432,7 +533,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       }
     }
 
-    // 1) 선택 가장자리 드래그 → 선택 구간 미세 조정
+    // 2) 선택 가장자리 드래그 → 선택 구간 미세 조정
     const anchor = selectionEdgeAt(e.clientX, e.clientY)
     if (anchor !== null) {
       const handleMove = (ev: MouseEvent) => {
@@ -448,26 +549,30 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       return
     }
 
-    // 2) 그립 바 드래그 → 클립 이동
+    // 3) 그립 바 드래그 → 클립 이동 (멀티 선택에 포함된 클립이면 함께 이동)
     const grip = clipAtGrip(e.clientX, e.clientY)
     if (grip) {
-      onSelectClip?.(grip.id)
-      const grabOffset = pxToTime(e.clientX) - grip.start
-      const dur = grip.buffer.duration
+      const ids = selectedIds.includes(grip.id) && selectedIds.length > 1 ? selectedIds : [grip.id]
+      if (!selectedIds.includes(grip.id)) onSelectClip?.(grip.id, false)
+      const movingSet = new Set(ids)
+      const grabT = pxToTime(e.clientX)
+      // 어떤 클립도 0초 앞으로 못 나가게 delta 하한을 둔다
+      const minDelta = -Math.min(...ids.map((id) => clips.find((c) => c.id === id)!.start))
       let moved = false
 
       const handleMove = (ev: MouseEvent) => {
         moved = true
-        const raw = Math.max(0, pxToTime(ev.clientX) - grabOffset)
-        setDragClip({ id: grip.id, start: snapStart(raw, dur, grip.id) })
+        const raw = Math.max(minDelta, pxToTime(ev.clientX) - grabT)
+        const { delta, line } = snapDelta(raw, grip, movingSet)
+        setDragClip({ ids, delta: Math.max(minDelta, delta), snapLine: line })
       }
       const handleUp = () => {
         window.removeEventListener('mousemove', handleMove)
         window.removeEventListener('mouseup', handleUp)
         const finalDrag = dragClipRef.current
         setDragClip(null)
-        if (moved && finalDrag && Math.abs(finalDrag.start - grip.start) > 1e-6) {
-          onMoveClip(grip.id, finalDrag.start)
+        if (moved && finalDrag && Math.abs(finalDrag.delta) > 1e-6) {
+          onMoveClips(finalDrag.ids, finalDrag.delta)
         }
       }
       window.addEventListener('mousemove', handleMove)
@@ -475,7 +580,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       return
     }
 
-    // 2) 일반 드래그 → 구간 선택, 클릭 → 커서 이동
+    // 4) 일반 드래그 → 구간 선택, 클릭 → 커서 이동
     const startT = pxToTime(e.clientX)
     const movedEnough = (t: number) => Math.abs(t - startT) * geomRef.current.pps > 3
 
@@ -493,7 +598,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
         onSelect(null)
         onSeek(startT)
         const hit = clips.find((c) => startT >= c.start && startT < clipEnd(c)) ?? null
-        onSelectClip?.(hit ? hit.id : null)
+        onSelectClip?.(hit ? hit.id : null, false)
         onSelectSubtitle?.(null)
       }
     }

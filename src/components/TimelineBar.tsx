@@ -9,6 +9,9 @@ interface Props {
   canRedo: boolean
   canSplit: boolean
   canPaste: boolean
+  snap: boolean
+  onToggleSnap: () => void
+  onShowShortcuts: () => void
   onFile: (file: File) => void
   onAddFile: (file: File) => void
   onCut: () => void
@@ -45,6 +48,14 @@ export function TimelineBar(props: Props) {
         </Button>
         <Button disabled={!props.canRedo} onClick={props.onRedo} title="다시 실행 (⇧⌘Z)">
           ↪
+        </Button>
+        <Button
+          toggled={props.snap}
+          onClick={props.onToggleSnap}
+          aria-pressed={props.snap}
+          title="드래그할 때 클립·자막 경계에 자석처럼 붙이기 (S)"
+        >
+          🧲 스냅
         </Button>
       </div>
 
@@ -100,6 +111,9 @@ export function TimelineBar(props: Props) {
           title={props.hasSelection ? '선택 구간에 볼륨 적용' : '전체에 볼륨 적용'}
         >
           적용{props.hasSelection ? ' (선택)' : ' (전체)'}
+        </Button>
+        <Button variant="ghost" onClick={props.onShowShortcuts} title="단축키 도움말 (?)" aria-label="단축키 도움말">
+          ⌨
         </Button>
       </div>
     </div>

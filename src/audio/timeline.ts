@@ -128,6 +128,18 @@ export function moveClip(clips: Clip[], id: number, newStart: number): Clip[] {
   return sortClips(clips.map((c) => (c.id === id ? { ...c, start: Math.max(0, newStart) } : c)))
 }
 
+/** 여러 클립을 delta초만큼 함께 이동한다 (멀티셀렉션 드래그). */
+export function moveClips(clips: Clip[], ids: number[], delta: number): Clip[] {
+  const set = new Set(ids)
+  return sortClips(clips.map((c) => (set.has(c.id) ? { ...c, start: Math.max(0, c.start + delta) } : c)))
+}
+
+/** id 목록의 클립을 삭제한다. 자리는 빈 공간으로 남는다 (undo 가능). */
+export function removeClips(clips: Clip[], ids: number[]): Clip[] {
+  const set = new Set(ids)
+  return clips.filter((c) => !set.has(c.id))
+}
+
 /** [s, e) 구간과 겹치는 클립 부분에 게인을 적용한다. */
 export function mapGain(clips: Clip[], s: number, e: number, gain: number): Clip[] {
   return clips.map((clip) => {
