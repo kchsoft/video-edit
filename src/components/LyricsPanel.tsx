@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { acceptStamp, lyricsToLines } from '../video/lyrics'
 import { Button } from '../ui'
 
 interface Props {
@@ -12,8 +13,6 @@ interface Props {
   onCancel: () => void
 }
 
-const LAST_LINE_DURATION = 4 // 마지막 줄의 기본 표시 길이(초)
-
 /** 가사 모드: 가사 전체 붙여넣기 → 재생하며 Enter로 줄마다 타이밍 찍기 → 자막 일괄 생성 */
 export function LyricsPanel({ cursor, playing, duration, onPlayFromStart, onStop, onComplete, onCancel }: Props) {
   const [phase, setPhase] = useState<'input' | 'tapping'>('input')
@@ -25,6 +24,8 @@ export function LyricsPanel({ cursor, playing, duration, onPlayFromStart, onStop
 
   const cursorRef = useRef(cursor)
   cursorRef.current = cursor
+  const playingRef = useRef(playing)
+  playingRef.current = playing
 
   const startTapping = () => {
     const parsed = text.split('\n').map((l) => l.trim())
@@ -38,7 +39,10 @@ export function LyricsPanel({ cursor, playing, duration, onPlayFromStart, onStop
   }
 
   const stamp = useCallback(() => {
-    setStamps((prev) => (prev.length >= lines.length ? prev : [...prev, cursorRef.current]))
+    // 버튼과 동일하게 재생 중에만 찍는다. 정지 상태의 Enter나 시킹으로 뒤로 간 커서의 찍기를
+    // 받아들이면 완료 시점에 해당 줄이 조용히 사라지므로 여기서 거부한다.
+    if (!playingRef.current) return
+    setStamps((prev) => (acceptStamp(prev, cursorRef.current, lines.length) ? [...prev, cursorRef.current] : prev))
   }, [lines.length])
 
   const undoStamp = useCallback(() => {
@@ -47,14 +51,7 @@ export function LyricsPanel({ cursor, playing, duration, onPlayFromStart, onStop
 
   const finish = useCallback(() => {
     onStop()
-    const result: { text: string; start: number; end: number }[] = []
-    for (let i = 0; i < stamps.length; i++) {
-      if (lines[i] === '') continue // 빈 줄 = 간주 (이전 줄만 끝냄)
-      const start = stamps[i]
-      const end = i + 1 < stamps.length ? stamps[i + 1] : Math.min(duration, start + LAST_LINE_DURATION)
-      if (end - start > 0.05) result.push({ text: lines[i], start, end })
-    }
-    onComplete(result)
+    onComplete(lyricsToLines(lines, stamps, duration))
   }, [stamps, lines, duration, onStop, onComplete])
 
   // 탭 단계: Enter로 찍기, Backspace로 되돌리기
