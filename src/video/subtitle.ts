@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { placeSubtitleBox } from './subtitleLayout'
 
 /** 자막 v2 — 스타일/9구역 위치를 갖는 자막 항목. 프리뷰(DOM)와 내보내기(캔버스)가 같은 규칙으로 그린다. */
 
@@ -277,27 +278,18 @@ export function drawSubtitles(
     const blockH = lines.length * lineHeight
 
     const { h, v } = anchorFor(style.position)
-    const mx = (MARGIN / 100) * width
-    const my = (MARGIN / 100) * height
     const ox = (style.offsetX / 100) * width
     const oy = (style.offsetY / 100) * height
-
-    let x0: number
-    if (h === 'left') x0 = mx + ox
-    else if (h === 'right') x0 = width - mx - blockW + ox
-    else x0 = (width - blockW) / 2 + ox
-
-    let y0: number
-    if (v === 'top') y0 = my + oy
-    else if (v === 'bottom') y0 = height - my - blockH + oy
-    else y0 = (height - blockH) / 2 + oy
+    const padX = style.background ? fontSize * 0.4 : 0
+    const padY = style.background ? fontSize * 0.15 : 0
+    const placement = placeSubtitleBox(h, v, width, height, blockW, blockH, padX, padY, ox, oy)
+    const x0 = placement.textX
+    const y0 = placement.textY
 
     if (style.background) {
-      const padX = fontSize * 0.4
-      const padY = fontSize * 0.15
       ctx.fillStyle = 'rgba(0,0,0,0.55)'
       ctx.beginPath()
-      ctx.roundRect(x0 - padX, y0 - padY, blockW + padX * 2, blockH + padY * 2, fontSize * 0.15)
+      ctx.roundRect(placement.boxX, placement.boxY, blockW + padX * 2, blockH + padY * 2, fontSize * 0.15)
       ctx.fill()
     }
 

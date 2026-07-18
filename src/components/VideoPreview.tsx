@@ -5,6 +5,7 @@ import type { ProjectBackground } from '../store/projectStore'
 import { toCssFilter } from '../video/color'
 import { subtitleCss, subtitlesAt, type Subtitle } from '../video/subtitle'
 import type { ImageOverlay } from '../video/imageOverlay'
+import { mapTimelineToSourceTime } from '../video/timing'
 
 interface Props {
   /** 비디오 소스. 없으면 배경(색/이미지)만 그리는 가사 영상 스테이지가 된다. */
@@ -73,18 +74,16 @@ export function VideoPreview({
   const clipSpeed = p?.speed ?? 1
 
   // 컷/재배치/배속 후에도 내보내기와 같은 프레임이 보이도록, 커서를 클립의 videoRange로
-  // 원본(1x) 시간에 매핑한다. (프리뷰는 첫 번째 소스 파일만 표시하는 기존 한계 유지)
+  // 원본(1x) 시간에 매핑한다. file은 호출부에서 activeClip.fileIndex에 맞춰 전달된다.
   const range = activeClip?.videoRange
   const sourceTime =
-    activeClip && range && range.fileIndex === 0
-      ? range.start + (cursor - activeClip.start) * clipSpeed
-      : cursor
+    activeClip && range ? mapTimelineToSourceTime(cursor, activeClip.start, range.start, clipSpeed) : cursor
 
   useEffect(() => {
     for (const video of [videoRef.current, bgVideoRef.current]) {
       if (video && Math.abs(video.currentTime - sourceTime) > 0.1) video.currentTime = sourceTime
     }
-  }, [sourceTime])
+  }, [sourceTime, url])
 
   useEffect(() => {
     for (const video of [videoRef.current, bgVideoRef.current]) {

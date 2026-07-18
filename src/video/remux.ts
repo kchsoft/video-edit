@@ -18,6 +18,7 @@ import { drawSubtitles, ensureFontsLoaded, subtitlesAt, type Subtitle } from './
 import { drawImageOverlays, prepareImages, type ImageOverlay } from './imageOverlay'
 import { isDefaultColor, toCssFilter } from './color'
 import type { ProjectBackground } from '../store/projectStore'
+import { findFirstOverlap, isUntouchedSource, mapSampleWindow } from './timing'
 
 /** 웹폰트가 그려지는 캔버스 — document 폰트 셋 접근이 보장되는 일반 캔버스를 쓴다. */
 function makeCanvas(width: number, height: number): HTMLCanvasElement {
@@ -50,76 +51,105 @@ function checkCancel(control?: ExportControl) {
 
 /** 동영상 파일이 (디코딩 가능한) 비디오 트랙을 갖고 있는지 확인한다. */
 export async function hasVideoTrack(file: File): Promise<boolean> {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
   try {
-    const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
     const videoTrack = await input.getPrimaryVideoTrack()
     return videoTrack !== null && (await videoTrack.canDecode())
   } catch {
     return false
+  } finally {
+    input.dispose()
   }
 }
 
 /** 동영상의 표시 해상도(회전 메타데이터 반영)를 읽는다. 프로젝트 규격의 기본값이 된다. */
 export async function getVideoSpec(file: File): Promise<ProjectSpec> {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
-  const track = await input.getPrimaryVideoTrack()
-  if (!track) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
-  const [width, height] = await Promise.all([track.getDisplayWidth(), track.getDisplayHeight()])
-  return { width, height }
+  try {
+    const track = await input.getPrimaryVideoTrack()
+    if (!track) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
+    const [width, height] = await Promise.all([track.getDisplayWidth(), track.getDisplayHeight()])
+    return { width, height }
+  } finally {
+    input.dispose()
+  }
+}
+
+/** 패스스루 판정에 필요한 원본 비디오 트랙의 실제 길이를 읽는다. */
+export async function getVideoDuration(file: File): Promise<number> {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+  try {
+    const track = await input.getPrimaryVideoTrack()
+    if (!track) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
+    return await track.computeDuration()
+  } finally {
+    input.dispose()
+  }
 }
 
 /**
  * 원본 동영상의 비디오 트랙은 재인코딩 없이 그대로 복사(컨테이너 레벨 mux)하고,
  * 오디오 트랙만 주어진 AudioBuffer로 새로 인코딩해 교체한 mp4를 만든다.
  */
-export async function muxAudioIntoVideo(videoFile: File, audio: AudioBuffer): Promise<Blob> {
+export async function muxAudioIntoVideo(videoFile: File, audio: AudioBuffer, control?: ExportControl): Promise<Blob> {
   const input = new Input({ source: new BlobSource(videoFile), formats: ALL_FORMATS })
-  const videoTrack = await input.getPrimaryVideoTrack()
-  if (!videoTrack) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
-  if (!(await videoTrack.canDecode())) {
-    throw new Error('이 비디오의 코덱은 브라우저에서 지원되지 않습니다.')
+  let output: Output<Mp4OutputFormat, BufferTarget> | null = null
+  let finalized = false
+  try {
+    const videoTrack = await input.getPrimaryVideoTrack()
+    if (!videoTrack) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
+    if (!(await videoTrack.canDecode())) {
+      throw new Error('이 비디오의 코덱은 브라우저에서 지원되지 않습니다.')
+    }
+
+    const codec = await videoTrack.getCodec()
+    const decoderConfig = await videoTrack.getDecoderConfig()
+    if (!codec || !decoderConfig) throw new Error('비디오 코덱 정보를 읽을 수 없습니다.')
+    const rotation = await videoTrack.getRotation()
+
+    output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+    const videoSource = new EncodedVideoPacketSource(codec)
+    output.addVideoTrack(videoSource, { rotation })
+    const audioSource = new AudioBufferSource({ codec: 'aac', bitrate: 128_000 })
+    output.addAudioTrack(audioSource)
+    await output.start()
+
+    const sink = new EncodedPacketSink(videoTrack)
+    let first = true
+    for await (const packet of sink.packets()) {
+      checkCancel(control)
+      await videoSource.add(packet, first ? { decoderConfig } : undefined)
+      first = false
+    }
+
+    checkCancel(control)
+    await audioSource.add(audio)
+    checkCancel(control)
+    await output.finalize()
+    finalized = true
+    checkCancel(control)
+
+    const buffer = output.target.buffer
+    if (!buffer) throw new Error('내보내기 결과를 생성하지 못했습니다.')
+    return new Blob([buffer], { type: 'video/mp4' })
+  } finally {
+    input.dispose()
+    if (output && !finalized) await output.cancel().catch(() => {})
   }
-
-  const codec = await videoTrack.getCodec()
-  const decoderConfig = await videoTrack.getDecoderConfig()
-  if (!codec || !decoderConfig) throw new Error('비디오 코덱 정보를 읽을 수 없습니다.')
-  const rotation = await videoTrack.getRotation()
-
-  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
-  const videoSource = new EncodedVideoPacketSource(codec)
-  output.addVideoTrack(videoSource, { rotation })
-
-  const audioSource = new AudioBufferSource({ codec: 'aac', bitrate: 128_000 })
-  output.addAudioTrack(audioSource)
-
-  await output.start()
-
-  const sink = new EncodedPacketSink(videoTrack)
-  let first = true
-  for await (const packet of sink.packets()) {
-    await videoSource.add(packet, first ? { decoderConfig } : undefined)
-    first = false
-  }
-
-  await audioSource.add(audio)
-  await output.finalize()
-
-  const buffer = output.target.buffer
-  if (!buffer) throw new Error('내보내기 결과를 생성하지 못했습니다.')
-  return new Blob([buffer], { type: 'video/mp4' })
 }
 
 /** clips가 원본 동영상을 자르거나 재배치하지 않은, 열었을 때 그대로의 단일 클립인지 확인한다. */
-export function isUntouchedVideo(clips: Clip[]): boolean {
-  if (clips.length !== 1) return false
-  const [c] = clips
-  const EPS = 1e-3
-  return (
-    !!c.videoRange &&
-    c.videoRange.fileIndex === 0 &&
-    Math.abs(c.start) < EPS &&
-    Math.abs(c.videoRange.start) < EPS &&
-    Math.abs(c.videoRange.end - c.videoRange.start - c.buffer.duration) < EPS
+export function isUntouchedVideo(clips: Clip[], sourceDuration: number): boolean {
+  if (clips.some((c) => !c.videoRange)) return false
+  return isUntouchedSource(
+    clips.map((c) => ({
+      start: c.start,
+      duration: c.buffer.duration,
+      sourceStart: c.videoRange!.start,
+      sourceEnd: c.videoRange!.end,
+      fileIndex: c.videoRange!.fileIndex,
+    })),
+    sourceDuration,
   )
 }
 
@@ -249,29 +279,43 @@ export async function reencodeVideoWithClips(
   layers?: ExportLayers,
   control?: ExportControl,
 ): Promise<Blob> {
-  const subtitles = layers?.subtitles ?? []
-  if (subtitles.length > 0) await ensureFontsLoaded(subtitles)
-  const images = await prepareImages(layers?.images ?? [])
+  if (clips.length === 0) throw new Error('내보낼 비디오 클립이 없습니다.')
+  const overlapTolerance = Math.max(...clips.map((c) => 1 / c.buffer.sampleRate)) + 1e-6
+  const overlap = findFirstOverlap(
+    clips.map((c) => ({ id: c.id, start: c.start, duration: c.buffer.duration })),
+    overlapTolerance,
+  )
+  if (overlap) {
+    throw new Error('비디오 클립이 서로 겹쳐 있어 내보낼 수 없습니다. 타임라인에서 클립이 겹치지 않게 옮겨 주세요.')
+  }
   if (clips.some((c) => !c.videoRange)) {
     throw new Error(
       '역재생 등으로 원본 영상과의 연결이 끊어진 구간이 있어 비디오로 내보낼 수 없습니다. 해당 구간을 제거하거나 오디오로만 내보내 주세요.',
     )
   }
+  const subtitles = layers?.subtitles ?? []
+  if (subtitles.length > 0) await ensureFontsLoaded(subtitles)
+  const images = await prepareImages(layers?.images ?? [])
+  const inputs: Input[] = []
+  let output: Output<Mp4OutputFormat, BufferTarget> | null = null
+  let finalized = false
 
-  const tracks = await Promise.all(
-    videoFiles.map(async (file) => {
+  try {
+    const tracks = await Promise.all(
+      videoFiles.map(async (file) => {
       const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+      inputs.push(input)
       const videoTrack = await input.getPrimaryVideoTrack()
       if (!videoTrack) throw new Error('이 파일에서 비디오 트랙을 찾을 수 없습니다.')
       if (!(await videoTrack.canDecode())) {
         throw new Error('이 비디오의 코덱은 브라우저에서 지원되지 않습니다.')
       }
       return videoTrack
-    }),
-  )
-  const sinks = tracks.map((track) => new VideoSampleSink(track))
+      }),
+    )
+    const sinks = tracks.map((track) => new VideoSampleSink(track))
 
-  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+  output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
   const videoSource = new VideoSampleSource({ codec: 'avc', bitrate: QUALITY_HIGH })
   output.addVideoTrack(videoSource)
   const audioSource = new AudioBufferSource({ codec: 'aac', bitrate: 128_000 })
@@ -352,53 +396,71 @@ export async function reencodeVideoWithClips(
     const fadeOutStartSrc = range.end - srcFadeOut
 
     // 이 클립의 전환된 앞부분은 이전 클립의 꼬리 루프에서 이미 합성해 출력했으므로 건너뛴다.
-    let outTime = clip.start - shift
+    const clipOutStart = clip.start - shift
+    const sourceRange = { start: range.start + srcFadeIn, end: range.end }
     shift += fadeInLen
-    for await (const sample of sink.samples(range.start + srcFadeIn, range.end)) {
-      checkCancel(control)
-      const canvas = makeCanvas(spec.width, spec.height)
-      const ctx = canvas.getContext('2d')!
+    for await (const sample of sink.samples(sourceRange.start, sourceRange.end)) {
+      try {
+        checkCancel(control)
+        const window = mapSampleWindow(sample, sourceRange, clipOutStart, speed)
+        if (!window) continue
+        const canvas = makeCanvas(spec.width, spec.height)
+        const ctx = canvas.getContext('2d')!
 
-      if (transition && srcFadeOut > 0 && sample.timestamp >= fadeOutStartSrc - 1e-6 && nextClip) {
-        const nextRange = nextClip.videoRange!
-        const nextSpeed = clipProps(nextClip).speed
-        const p = Math.min(1, (sample.timestamp - fadeOutStartSrc) / srcFadeOut)
-        const nextTimestamp = nextRange.start + ((sample.timestamp - fadeOutStartSrc) / speed) * nextSpeed
-        const blendWith = await sinks[nextRange.fileIndex].getSample(nextTimestamp)
-        const frameA = renderClipFrame(sample, clip)
-        if (blendWith) {
-          const frameB = renderClipFrame(blendWith, nextClip)
-          composeTransition(ctx, transition.type, frameA, frameB, p, spec.width, spec.height)
-          blendWith.close()
+        if (transition && srcFadeOut > 0 && window.sourceTimestamp >= fadeOutStartSrc - 1e-6 && nextClip) {
+          const nextRange = nextClip.videoRange!
+          const nextSpeed = clipProps(nextClip).speed
+          const p = Math.min(1, (window.sourceTimestamp - fadeOutStartSrc) / srcFadeOut)
+          const nextTimestamp = nextRange.start + ((window.sourceTimestamp - fadeOutStartSrc) / speed) * nextSpeed
+          const blendWith = await sinks[nextRange.fileIndex].getSample(nextTimestamp)
+          const frameA = renderClipFrame(sample, clip)
+          if (blendWith) {
+            try {
+              const frameB = renderClipFrame(blendWith, nextClip)
+              composeTransition(ctx, transition.type, frameA, frameB, p, spec.width, spec.height)
+            } finally {
+              blendWith.close()
+            }
+          } else {
+            ctx.drawImage(frameA, 0, 0)
+          }
         } else {
-          ctx.drawImage(frameA, 0, 0)
+          ctx.drawImage(renderClipFrame(sample, clip), 0, 0)
         }
-      } else {
-        ctx.drawImage(renderClipFrame(sample, clip), 0, 0)
+
+        if (images.length > 0) drawImageOverlays(ctx, images, spec.width, spec.height)
+        if (subtitles.length > 0) drawSubtitles(ctx, subtitles, window.timestamp, spec.width, spec.height)
+
+        const out = new VideoSample(canvas, { timestamp: window.timestamp, duration: window.duration })
+        try {
+          await videoSource.add(out)
+        } finally {
+          out.close()
+        }
+        report(window.timestamp + window.duration)
+      } finally {
+        sample.close()
       }
-
-      if (images.length > 0) drawImageOverlays(ctx, images, spec.width, spec.height)
-      if (subtitles.length > 0) drawSubtitles(ctx, subtitles, outTime, spec.width, spec.height)
-
-      const outDuration = sample.duration / speed
-      const out = new VideoSample(canvas, { timestamp: outTime, duration: outDuration })
-      await videoSource.add(out)
-      out.close()
-      sample.close()
-      outTime += outDuration
-      report(outTime)
     }
   }
 
   // 오디오도 같은 전환 시간축으로 조립 (경계 크로스페이드 포함)
+  checkCancel(control)
   await audioSource.add(assembleAudioWithTransitions(sorted, bgm))
+  checkCancel(control)
   await output.finalize()
-  for (const img of images) img.bitmap.close()
+  finalized = true
+  checkCancel(control)
   control?.onProgress?.(1)
 
   const buffer = output.target.buffer
   if (!buffer) throw new Error('내보내기 결과를 생성하지 못했습니다.')
   return new Blob([buffer], { type: 'video/mp4' })
+  } finally {
+    for (const input of inputs) input.dispose()
+    for (const img of images) img.bitmap.close()
+    if (output && !finalized) await output.cancel().catch(() => {})
+  }
 }
 
 /**
@@ -416,8 +478,12 @@ export async function renderBackgroundVideo(
   await ensureFontsLoaded(subtitles)
   const images = await prepareImages(layers?.images ?? [])
   const duration = audio.duration
-  const bgImage = background?.type === 'image' ? await createImageBitmap(background.file) : null
+  let bgImage: ImageBitmap | null = null
+  let output: Output<Mp4OutputFormat, BufferTarget> | null = null
+  let finalized = false
 
+  try {
+  bgImage = background?.type === 'image' ? await createImageBitmap(background.file) : null
   // 자막 시작/끝 경계로 구간을 나눈다
   const cuts = new Set<number>([0, duration])
   for (const sub of subtitles) {
@@ -426,7 +492,7 @@ export async function renderBackgroundVideo(
   }
   const boundaries = [...cuts].sort((a, b) => a - b)
 
-  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+  output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
   const videoSource = new VideoSampleSource({ codec: 'avc', bitrate: QUALITY_HIGH })
   output.addVideoTrack(videoSource)
   const audioSource = new AudioBufferSource({ codec: 'aac', bitrate: 128_000 })
@@ -455,18 +521,28 @@ export async function renderBackgroundVideo(
     const mid = (t0 + t1) / 2
     if (subtitlesAt(subtitles, mid).length > 0) drawSubtitles(ctx, subtitles, mid, spec.width, spec.height)
     const sample = new VideoSample(canvas, { timestamp: t0, duration: t1 - t0 })
-    await videoSource.add(sample)
-    sample.close()
+    try {
+      await videoSource.add(sample)
+    } finally {
+      sample.close()
+    }
     control?.onProgress?.(Math.min(0.99, (i + 1) / (boundaries.length - 1)))
   }
 
+  checkCancel(control)
   await audioSource.add(audio)
+  checkCancel(control)
   await output.finalize()
-  bgImage?.close()
-  for (const img of images) img.bitmap.close()
+  finalized = true
+  checkCancel(control)
   control?.onProgress?.(1)
 
   const buffer = output.target.buffer
   if (!buffer) throw new Error('내보내기 결과를 생성하지 못했습니다.')
   return new Blob([buffer], { type: 'video/mp4' })
+  } finally {
+    bgImage?.close()
+    for (const img of images) img.bitmap.close()
+    if (output && !finalized) await output.cancel().catch(() => {})
+  }
 }

@@ -5,6 +5,7 @@ import { getAudioContext } from '../audio/decode'
 import type { ProjectSpec } from '../video/remux'
 import { makeSubtitle, type Subtitle, type SubtitleStyle } from '../video/subtitle'
 import { makeImageOverlay, type ImageOverlay } from '../video/imageOverlay'
+import { enqueueByKey } from './asyncQueue'
 
 /**
  * 프로젝트 저장소 (OPFS).
@@ -116,8 +117,8 @@ export function newProjectId(): string {
   return crypto.randomUUID()
 }
 
-/** 현재 편집 상태를 저장한다. 원본 미디어/변경 없는 클립 오디오는 다시 쓰지 않는다. */
-export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blob | null): Promise<void> {
+/** 실제 OPFS 쓰기. 동일 프로젝트에서 동시에 실행되지 않도록 saveProject가 직렬화한다. */
+async function saveProjectNow(id: string, snap: ProjectSnapshot, thumb?: Blob | null): Promise<void> {
   try {
     const dir = await projectDir(id, true)
 
@@ -204,6 +205,11 @@ export async function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blo
   } catch (e) {
     quotaError(e)
   }
+}
+
+/** 현재 편집 상태를 저장한다. 같은 프로젝트의 저장은 순서대로 실행해 과거 스냅샷의 역덮어쓰기를 막는다. */
+export function saveProject(id: string, snap: ProjectSnapshot, thumb?: Blob | null): Promise<void> {
+  return enqueueByKey(id, () => saveProjectNow(id, snap, thumb))
 }
 
 /** 저장된 프로젝트를 편집 가능한 상태로 복원한다. */

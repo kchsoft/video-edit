@@ -25,7 +25,16 @@ export interface PreparedImage {
 }
 
 export async function prepareImages(overlays: ImageOverlay[]): Promise<PreparedImage[]> {
-  return Promise.all(overlays.map(async (overlay) => ({ overlay, bitmap: await createImageBitmap(overlay.file) })))
+  const prepared: PreparedImage[] = []
+  try {
+    for (const overlay of overlays) {
+      prepared.push({ overlay, bitmap: await createImageBitmap(overlay.file) })
+    }
+    return prepared
+  } catch (error) {
+    for (const image of prepared) image.bitmap.close()
+    throw error
+  }
 }
 
 /** 내보내기 프레임에 이미지 오버레이들을 그린다 (비디오 위, 자막 아래). */

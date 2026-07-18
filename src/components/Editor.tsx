@@ -35,6 +35,7 @@ import { VideoPreview } from './VideoPreview'
 import { Waveform, type Selection } from './Waveform'
 import {
   getVideoSpec,
+  getVideoDuration,
   hasVideoTrack,
   isUntouchedVideo,
   muxAudioIntoVideo,
@@ -49,6 +50,9 @@ import { LyricsPanel } from './LyricsPanel'
 import { ExportDialog, type VideoAspect } from './ExportDialog'
 import { makeImageOverlay, type ImageOverlay } from '../video/imageOverlay'
 import { timeStretch } from '../audio/timestretch'
+import { fitBufferToDuration } from '../audio/mix'
+import { closeResources, retainResources } from '../video/resourceMap'
+import { looksLikeVideoFile, mediaAdditionError } from '../video/mediaPolicy'
 import { Button, ThemeToggle, useToast } from '../ui'
 import { loadProject, saveProject, type ProjectBackground, type ProjectSnapshot } from '../store/projectStore'
 import { CoachMarks, COACH_STEPS, isTourDone, markTourDone } from './CoachMarks'
@@ -114,7 +118,12 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
 
   /** 재생/내보내기용으로 BGM을 0초 위치의 보조 클립으로 얹은 임시 목록을 만든다. */
   const withBgm = useCallback(
-    (cl: Clip[]) => (bgm ? [...cl, makeClip(bgm.buffer, 0)] : cl),
+    (cl: Clip[]) => {
+      if (!bgm) return cl
+      const buffer = fitBufferToDuration(bgm.buffer, totalDuration(cl))
+      // 임시 재생/렌더 목록이므로 영구 클립 id 카운터를 소비하지 않는다.
+      return [...cl, { id: 0, buffer, start: 0 }]
+    },
     [bgm],
   )
 
@@ -130,7 +139,12 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       try {
         const decoded = await decodeFile(file)
         const isVideo = await hasVideoTrack(file)
+        if (!isVideo && looksLikeVideoFile(file.name, file.type)) throw new Error('지원되지 않는 비디오 코덱')
         setClips([makeClip(decoded, 0, isVideo ? { start: 0, end: decoded.duration, fileIndex: 0 } : undefined)])
+        setThumbnails((prev) => {
+          closeResources(prev)
+          return new Map()
+        })
         setVideoFiles(isVideo ? [file] : [])
         // 프로젝트 규격은 첫 영상 기준 (짝수 해상도로 보정 — AVC 인코딩 제약)
         if (isVideo) {
@@ -160,7 +174,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     [stopPlayback],
   )
 
-  /** 현재 작업을 유지한 채 새 음원(또는 같은 규격의 동영상)을 타임라인 끝에 클립으로 추가한다. */
+  /** 현재 작업을 유지한 채 같은 미디어 종류의 파일을 타임라인 끝에 추가한다. */
   const addFile = useCallback(
     async (file: File) => {
       if (!clips) return openFile(file)
@@ -168,6 +182,15 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       setError('')
       try {
         const isVideo = await hasVideoTrack(file)
+        if (!isVideo && looksLikeVideoFile(file.name, file.type)) {
+          setError(`"${file.name}"의 비디오 코덱을 이 브라우저에서 디코딩할 수 없습니다.`)
+          return
+        }
+        const policyError = mediaAdditionError(videoFiles.length > 0, isVideo)
+        if (policyError) {
+          setError(policyError)
+          return
+        }
         const decoded = await decodeFile(file)
         const at = totalDuration(clips)
         const fileIndex = videoFiles.length > 0 && isVideo ? videoFiles.length : -1
@@ -462,18 +485,21 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
           const merged = flatten(withBgm(workingClips))
           blob = await renderBackgroundVideo(merged, exportSpec, background, { subtitles, images }, control)
         } else {
-          const srcSpec = await getVideoSpec(videoFiles[0])
+          const [srcSpec, sourceDuration] = await Promise.all([
+            getVideoSpec(videoFiles[0]),
+            getVideoDuration(videoFiles[0]),
+          ])
           const specMatches =
             Math.abs(srcSpec.width - exportSpec.width) <= 1 && Math.abs(srcSpec.height - exportSpec.height) <= 1
           const passthrough =
-            isUntouchedVideo(workingClips) &&
+            isUntouchedVideo(workingClips, sourceDuration) &&
             workingClips.every((c) => isDefaultClipProps(c.props) && !c.outTransition) &&
             subtitles.length === 0 &&
             images.length === 0 &&
             specMatches
           if (passthrough) {
             const merged = trim(flatten(withBgm(workingClips)), 0, totalDuration(workingClips))
-            blob = await muxAudioIntoVideo(videoFiles[0], merged)
+            blob = await muxAudioIntoVideo(videoFiles[0], merged, control)
           } else {
             blob = await reencodeVideoWithClips(
               videoFiles,
@@ -579,6 +605,12 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
   // 비디오와 연결된 클립마다 썸네일을 하나씩 추출해 파형 위 클립 그립 바에 표시한다.
   useEffect(() => {
     if (!clips) return
+    const alive = new Set(clips.map((c) => c.id))
+    setThumbnails((prev) => retainResources(prev, alive))
+  }, [clips])
+
+  useEffect(() => {
+    if (!clips) return
     const targets = clips.filter((c) => c.videoRange && !thumbnails.has(c.id))
     if (targets.length === 0) return
     let cancelled = false
@@ -589,7 +621,11 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         if (!file) continue
         const at = (range.start + range.end) / 2
         const bitmap = await extractThumbnail(file, at).catch(() => null)
-        if (cancelled || !bitmap) continue
+        if (!bitmap) continue
+        if (cancelled) {
+          bitmap.close()
+          continue
+        }
         setThumbnails((prev) => new Map(prev).set(clip.id, bitmap))
       }
     })()
@@ -597,6 +633,10 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
       cancelled = true
     }
   }, [clips, videoFiles, thumbnails])
+
+  const thumbnailsRef = useRef(thumbnails)
+  thumbnailsRef.current = thumbnails
+  useEffect(() => () => closeResources(thumbnailsRef.current), [])
 
   // 프로젝트 초기화: 파일로 시작하거나 저장분을 복원한다 (StrictMode 이중 실행 가드)
   const initializedRef = useRef(false)
@@ -631,12 +671,13 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
 
   /** 홈 카드용 썸네일 — 첫 비디오 클립의 대표 프레임 */
   const makeThumbBlob = useCallback(async (): Promise<Blob | null> => {
-    const bitmap: ImageBitmap | undefined = thumbnails.values().next().value
+    const firstVideoClip = clips?.find((c) => c.videoRange && thumbnails.has(c.id))
+    const bitmap = firstVideoClip ? thumbnails.get(firstVideoClip.id) : undefined
     if (!bitmap) return null
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
     canvas.getContext('2d')!.drawImage(bitmap, 0, 0)
     return canvas.convertToBlob({ type: 'image/png' })
-  }, [thumbnails])
+  }, [clips, thumbnails])
 
   // 자동 저장: 편집이 멈추고 1.2초 뒤 OPFS에 기록
   const saveTimerRef = useRef<number | undefined>(undefined)
@@ -753,6 +794,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
     selectedClipIds.length === 1 ? (clips?.find((c) => c.id === selectedClipIds[0]) ?? null) : null
   const selectedSubtitle = subtitles.find((o) => o.id === selectedSubtitleId) ?? null
   const activeClip = clips?.find((c) => cursor >= c.start && cursor < clipEnd(c)) ?? null
+  const previewFile = activeClip?.videoRange ? (videoFiles[activeClip.videoRange.fileIndex] ?? null) : null
   const canExportMp4 = videoFiles.length > 0 || subtitles.length > 0 || background !== null || images.length > 0
   const clipHasAdjacentNext = selectedClip
     ? (clips ?? []).some((c) => Math.abs(c.start - clipEnd(selectedClip)) < 1e-3)
@@ -807,7 +849,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
           <div className="editor-main">
             <div className="editor-stage">
               <VideoPreview
-                file={videoFiles[0] ?? null}
+                file={previewFile}
                 cursor={cursor}
                 playing={playing}
                 spec={projectSpec}
