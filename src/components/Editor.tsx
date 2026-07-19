@@ -168,7 +168,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         setHistorySize(0)
         setFutureSize(0)
       } catch {
-        setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오/동영상 포맷(MP3, WAV, MP4, MOV, WEBM 등)인지 확인해 주세요.`)
+        setError(`"${file.name}" 파일을 열 수 없어요. 브라우저가 지원하지 않는 코덱이거나 파일이 손상됐을 수 있어요.`)
       }
     },
     [stopPlayback],
@@ -204,7 +204,7 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
         setClips([...clips, makeClip(decoded, at, videoRange)])
         if (fileIndex >= 0) setVideoFiles((files) => [...files, file])
       } catch {
-        setError(`"${file.name}" 파일을 디코딩할 수 없습니다. 지원되는 오디오/동영상 포맷(MP3, WAV, MP4, MOV, WEBM 등)인지 확인해 주세요.`)
+        setError(`"${file.name}" 파일을 열 수 없어요. 브라우저가 지원하지 않는 코덱이거나 파일이 손상됐을 수 있어요.`)
       }
     },
     [clips, videoFiles, openFile, stopPlayback],
