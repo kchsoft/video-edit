@@ -802,7 +802,6 @@ export function Editor({ projectId, initialFile, onInitialFileConsumed, onBack }
 
   return (
     <div className="app">
-      <div className="narrow-notice">화면이 좁아요 — 1280px 이상 창에서 편하게 쓸 수 있어요.</div>
       <div className="app-header">
         <Button variant="ghost" onClick={onBack} title="홈으로">
           ←

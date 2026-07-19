@@ -97,9 +97,15 @@ export function CoachMarks({ steps, onFinish }: Props) {
   useEffect(() => {
     if (!step) return
     const update = () => setRect(measure(step.target))
+    // 모바일 세로 스택에서는 대상이 화면 밖일 수 있으니 먼저 보이게 스크롤한다
+    document.querySelector(step.target.split(',')[0].trim())?.scrollIntoView({ block: 'nearest' })
     update()
     window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
   }, [step])
 
   useEffect(() => {

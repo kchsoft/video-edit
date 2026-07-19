@@ -69,11 +69,12 @@ function formatTime(seconds: number): string {
   return `${m}:${s < 10 ? '0' : ''}${s.toFixed(s % 1 === 0 ? 0 : 1)}`
 }
 
-/** 눈금 간격(초): 화면에 6~12개 정도 들어가도록 선택 */
-function pickTickStep(visibleDuration: number): number {
+/** 눈금 간격(초): 라벨이 겹치지 않게 캔버스 폭 기준으로 개수를 정한다 (좁은 화면은 더 성기게) */
+function pickTickStep(visibleDuration: number, width: number): number {
+  const maxTicks = Math.min(12, Math.max(3, Math.floor(width / 64)))
   const steps = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]
   for (const step of steps) {
-    if (visibleDuration / step <= 12) return step
+    if (visibleDuration / step <= maxTicks) return step
   }
   return 600
 }
@@ -102,8 +103,22 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
   const dragClipRef = useRef<typeof dragClip>(null)
   dragClipRef.current = dragClip
   const selectedIds = selectedClipIds ?? []
+  // 터치 멀티포인터 추적 (핀치 줌) + 진행 중인 단일 제스처 취소 훅
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>())
+  const cancelGestureRef = useRef<(() => void) | null>(null)
 
   useEffect(() => setView(null), [resetKey])
+
+  // 어디서 손을 떼든 멀티포인터 목록에서 정리한다 (핀치 판정용)
+  useEffect(() => {
+    const clear = (ev: PointerEvent) => pointersRef.current.delete(ev.pointerId)
+    window.addEventListener('pointerup', clear)
+    window.addEventListener('pointercancel', clear)
+    return () => {
+      window.removeEventListener('pointerup', clear)
+      window.removeEventListener('pointercancel', clear)
+    }
+  }, [])
 
   const pxToTime = useCallback((clientX: number) => {
     const rect = canvasRef.current!.getBoundingClientRect()
@@ -153,7 +168,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     ctx.font = '10px system-ui, sans-serif'
     ctx.textBaseline = 'middle'
     const visibleDur = width / pps
-    const step = pickTickStep(visibleDur)
+    const step = pickTickStep(visibleDur, width)
     for (let t = Math.floor(offset / step) * step; t <= offset + visibleDur; t += step) {
       if (t < 0) continue
       const x = timeToX(t)
@@ -343,13 +358,14 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
-  /** 그립 바 영역에서 클립을 찾는다. */
+  /** 그립 바 영역에서 클립을 찾는다. 터치는 손가락이 굵으니 세로 허용 범위를 넓힌다. */
   const clipAtGrip = useCallback(
-    (clientX: number, clientY: number): Clip | null => {
+    (clientX: number, clientY: number, touch = false): Clip | null => {
       const rect = canvasRef.current!.getBoundingClientRect()
       const y = clientY - rect.top
+      const slack = touch ? 8 : 0
       const gripTop = RULER_HEIGHT + geomRef.current.laneH
-      if (y < gripTop || y > gripTop + GRIP_HEIGHT) return null
+      if (y < gripTop - slack || y > gripTop + GRIP_HEIGHT + slack) return null
       const t = pxToTime(clientX)
       return clips.find((c) => t >= c.start && t <= clipEnd(c)) ?? null
     },
@@ -456,14 +472,14 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
 
   /** 자막 레인 히트 테스트: 블록이면 {sub, edge}를 반환 */
   const subtitleAt = useCallback(
-    (clientX: number, clientY: number): { sub: Subtitle; edge: 'start' | 'end' | null } | null => {
+    (clientX: number, clientY: number, touch = false): { sub: Subtitle; edge: 'start' | 'end' | null } | null => {
       const { laneH, pps } = geomRef.current
       if (laneH === 0 || !subtitles) return null
       const rect = canvasRef.current!.getBoundingClientRect()
       const y = clientY - rect.top
       if (y < RULER_HEIGHT || y > RULER_HEIGHT + laneH) return null
       const t = pxToTime(clientX)
-      const tol = 5 / pps
+      const tol = (touch ? 10 : 5) / pps
       for (const sub of subtitles) {
         if (t < sub.start - tol || t > sub.end + tol) continue
         if (Math.abs(t - sub.start) <= tol) return { sub, edge: 'start' }
@@ -475,10 +491,83 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     [subtitles, pxToTime],
   )
 
-  const handleMouseDown = (e: React.MouseEvent) => {
+  /** 단일 포인터 제스처: pointerId가 일치하는 move/up만 전달하고, 핀치 시작 시 취소할 수 있게 등록한다. */
+  const trackPointer = (
+    e: React.PointerEvent,
+    onMove: (ev: PointerEvent) => void,
+    onUp?: (ev: PointerEvent) => void,
+  ) => {
+    const id = e.pointerId
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId === id) onMove(ev)
+    }
+    const detach = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      cancelGestureRef.current = null
+    }
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return
+      detach()
+      onUp?.(ev)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    cancelGestureRef.current = detach
+  }
+
+  /** 두 손가락 핀치: 시간축 줌 + 팬 (⌃/⌘+휠의 터치 대응) */
+  const startPinch = () => {
+    const rect = canvasRef.current!.getBoundingClientRect()
+    const [a, b] = [...pointersRef.current.values()]
+    const dist0 = Math.max(20, Math.hypot(a.x - b.x, a.y - b.y))
+    const midX0 = (a.x + b.x) / 2 - rect.left
+    const g0 = geomRef.current
+    const t0 = g0.offset + midX0 / g0.pps
+    const pps0 = g0.pps
+    const fitPps = g0.width / g0.duration
+
+    const move = (ev: PointerEvent) => {
+      if (!pointersRef.current.has(ev.pointerId)) return
+      pointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
+      if (pointersRef.current.size < 2) return
+      const [p, q] = [...pointersRef.current.values()]
+      const dist = Math.max(20, Math.hypot(p.x - q.x, p.y - q.y))
+      const midX = (p.x + q.x) / 2 - rect.left
+      const newPps = Math.min(MAX_PPS, Math.max(fitPps, (pps0 * dist) / dist0))
+      setView({ pps: newPps, offset: t0 - midX / newPps })
+    }
+    const up = (ev: PointerEvent) => {
+      pointersRef.current.delete(ev.pointerId)
+      if (pointersRef.current.size < 2) {
+        window.removeEventListener('pointermove', move)
+        window.removeEventListener('pointerup', up)
+        window.removeEventListener('pointercancel', up)
+      }
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+  }
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    const touch = e.pointerType === 'touch'
+    if (touch) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      // 두 번째 손가락 → 진행 중인 제스처를 버리고 핀치 줌으로 전환
+      if (pointersRef.current.size === 2) {
+        cancelGestureRef.current?.()
+        setDragClip(null)
+        startPinch()
+        return
+      }
+    }
+
     // 0) Shift/⌘ 클릭 → 클립 멀티 선택 토글 (그립·몸체 어디든)
     if (e.shiftKey || e.metaKey || e.ctrlKey) {
-      const hit = clipAtGrip(e.clientX, e.clientY) ?? clipAtBody(e.clientX, e.clientY)
+      const hit = clipAtGrip(e.clientX, e.clientY, touch) ?? clipAtBody(e.clientX, e.clientY)
       if (hit) {
         onSelectClip?.(hit.id, true)
         return
@@ -486,14 +575,14 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     }
 
     // 1) 자막 레인: 블록 선택/이동/리사이즈
-    const subHit = subtitleAt(e.clientX, e.clientY)
+    const subHit = subtitleAt(e.clientX, e.clientY, touch)
     if (subHit) {
       const { sub, edge } = subHit
       onSelectSubtitle?.(sub.id)
       const grabT = pxToTime(e.clientX)
       const orig = { start: sub.start, end: sub.end }
       const MIN = 0.2
-      const handleMove = (ev: MouseEvent) => {
+      trackPointer(e, (ev) => {
         const t = pxToTime(ev.clientX)
         if (edge === 'start') {
           const snapped = snapTime(t, sub.id)
@@ -513,13 +602,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
           start = Math.max(0, start)
           onChangeSubtitleTime?.(sub.id, start, start + len)
         }
-      }
-      const handleUp = () => {
-        window.removeEventListener('mousemove', handleMove)
-        window.removeEventListener('mouseup', handleUp)
-      }
-      window.addEventListener('mousemove', handleMove)
-      window.addEventListener('mouseup', handleUp)
+      })
       return
     }
     // 자막 레인의 빈 곳 클릭 → 자막 선택 해제만
@@ -536,21 +619,15 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
     // 2) 선택 가장자리 드래그 → 선택 구간 미세 조정
     const anchor = selectionEdgeAt(e.clientX, e.clientY)
     if (anchor !== null) {
-      const handleMove = (ev: MouseEvent) => {
+      trackPointer(e, (ev) => {
         const cur = pxToTime(ev.clientX)
         onSelect({ start: Math.min(anchor, cur), end: Math.max(anchor, cur) })
-      }
-      const handleUp = () => {
-        window.removeEventListener('mousemove', handleMove)
-        window.removeEventListener('mouseup', handleUp)
-      }
-      window.addEventListener('mousemove', handleMove)
-      window.addEventListener('mouseup', handleUp)
+      })
       return
     }
 
     // 3) 그립 바 드래그 → 클립 이동 (멀티 선택에 포함된 클립이면 함께 이동)
-    const grip = clipAtGrip(e.clientX, e.clientY)
+    const grip = clipAtGrip(e.clientX, e.clientY, touch)
     if (grip) {
       // 분할/undo로 사라진 클립 id가 선택 목록에 남아 있을 수 있으니 실제 존재하는 것만 이동한다
       const ids = (selectedIds.includes(grip.id) && selectedIds.length > 1 ? selectedIds : [grip.id]).filter(
@@ -563,50 +640,50 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
       const minDelta = -Math.min(...ids.map((id) => clips.find((c) => c.id === id)!.start))
       let moved = false
 
-      const handleMove = (ev: MouseEvent) => {
-        moved = true
-        const raw = Math.max(minDelta, pxToTime(ev.clientX) - grabT)
-        const { delta, line } = snapDelta(raw, grip, movingSet)
-        setDragClip({ ids, delta: Math.max(minDelta, delta), snapLine: line })
-      }
-      const handleUp = () => {
-        window.removeEventListener('mousemove', handleMove)
-        window.removeEventListener('mouseup', handleUp)
-        const finalDrag = dragClipRef.current
-        setDragClip(null)
-        if (moved && finalDrag && Math.abs(finalDrag.delta) > 1e-6) {
-          onMoveClips(finalDrag.ids, finalDrag.delta)
-        }
-      }
-      window.addEventListener('mousemove', handleMove)
-      window.addEventListener('mouseup', handleUp)
+      trackPointer(
+        e,
+        (ev) => {
+          moved = true
+          const raw = Math.max(minDelta, pxToTime(ev.clientX) - grabT)
+          const { delta, line } = snapDelta(raw, grip, movingSet)
+          setDragClip({ ids, delta: Math.max(minDelta, delta), snapLine: line })
+        },
+        () => {
+          const finalDrag = dragClipRef.current
+          setDragClip(null)
+          if (moved && finalDrag && Math.abs(finalDrag.delta) > 1e-6) {
+            onMoveClips(finalDrag.ids, finalDrag.delta)
+          }
+        },
+      )
       return
     }
 
-    // 4) 일반 드래그 → 구간 선택, 클릭 → 커서 이동
+    // 4) 일반 드래그 → 구간 선택, 클릭/탭 → 커서 이동
     const startT = pxToTime(e.clientX)
-    const movedEnough = (t: number) => Math.abs(t - startT) * geomRef.current.pps > 3
+    // 터치는 손떨림이 있으니 탭 판정을 후하게 준다
+    const tapTolPx = touch ? 8 : 3
+    const movedEnough = (t: number) => Math.abs(t - startT) * geomRef.current.pps > tapTolPx
 
-    const handleMove = (ev: MouseEvent) => {
-      const cur = pxToTime(ev.clientX)
-      if (movedEnough(cur)) {
-        onSelect({ start: Math.min(startT, cur), end: Math.max(startT, cur) })
-      }
-    }
-    const handleUp = (ev: MouseEvent) => {
-      window.removeEventListener('mousemove', handleMove)
-      window.removeEventListener('mouseup', handleUp)
-      const cur = pxToTime(ev.clientX)
-      if (!movedEnough(cur)) {
-        onSelect(null)
-        onSeek(startT)
-        const hit = clips.find((c) => startT >= c.start && startT < clipEnd(c)) ?? null
-        onSelectClip?.(hit ? hit.id : null, false)
-        onSelectSubtitle?.(null)
-      }
-    }
-    window.addEventListener('mousemove', handleMove)
-    window.addEventListener('mouseup', handleUp)
+    trackPointer(
+      e,
+      (ev) => {
+        const cur = pxToTime(ev.clientX)
+        if (movedEnough(cur)) {
+          onSelect({ start: Math.min(startT, cur), end: Math.max(startT, cur) })
+        }
+      },
+      (ev) => {
+        const cur = pxToTime(ev.clientX)
+        if (!movedEnough(cur)) {
+          onSelect(null)
+          onSeek(startT)
+          const hit = clips.find((c) => startT >= c.start && startT < clipEnd(c)) ?? null
+          onSelectClip?.(hit ? hit.id : null, false)
+          onSelectSubtitle?.(null)
+        }
+      },
+    )
   }
 
   const handleMouseMove = (e: React.MouseEvent) => {
@@ -626,7 +703,7 @@ export function Waveform({ clips, selection, cursor, resetKey, thumbnails, selec
   }
 
   return (
-    <div ref={containerRef} className="waveform" onMouseDown={handleMouseDown} onMouseMove={handleMouseMove}>
+    <div ref={containerRef} className="waveform" onPointerDown={handlePointerDown} onMouseMove={handleMouseMove}>
       <canvas ref={canvasRef} />
     </div>
   )
