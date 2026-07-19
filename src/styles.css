@@ -33,21 +33,12 @@ body {
   }
 }
 
-/* 좁은 화면 안내 (최소 지원 폭 1280px — uiux기획 §1) */
-.narrow-notice {
-  display: none;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-soft-border);
-  color: var(--accent-deep);
-  border-radius: 8px;
-  padding: 7px 12px;
-  font-size: 12px;
-}
-
-@media (max-width: 1279px) {
-  .narrow-notice {
-    display: block;
-  }
+/* 터치: 버튼 더블탭 줌 방지 + 즉각 반응 */
+button,
+.btn,
+input[type='range'],
+select {
+  touch-action: manipulation;
 }
 
 .app {
@@ -316,6 +307,11 @@ body {
   cursor: grab;
   user-select: none;
   max-width: none;
+  touch-action: none;
+}
+
+.preview-subtitle {
+  touch-action: none;
 }
 
 .preview-blur-bg {
@@ -1176,6 +1172,8 @@ body {
   overflow: hidden;
   cursor: text;
   user-select: none;
+  /* 터치 제스처(드래그/핀치)는 전부 캔버스가 처리 — 브라우저 스크롤/줌 차단 */
+  touch-action: none;
 }
 
 .waveform canvas {
@@ -1330,4 +1328,108 @@ kbd {
   font-family: inherit;
   font-size: 12px;
   color: var(--text);
+}
+
+/* ── 모바일/좁은 화면 (아이폰·안드로이드) ── */
+
+@media (max-width: 900px) {
+  /* 페이지 스크롤 허용 (데스크톱은 100% 고정 높이) */
+  .app {
+    height: auto;
+    min-height: 100%;
+    padding: 10px;
+    gap: 8px;
+  }
+
+  /* 3분할을 해체해 세로 스택으로: 프리뷰 → 타임라인 도구 → 파형 → 트랜스포트 → 속성 패널 */
+  .editor-main {
+    display: contents;
+  }
+
+  .app-header {
+    order: -2;
+  }
+
+  .error-bar {
+    order: -1;
+  }
+
+  .editor-stage {
+    order: 1;
+    flex: none;
+    height: 34vh;
+    min-height: 160px;
+  }
+
+  .timeline-bar {
+    order: 2;
+  }
+
+  .waveform {
+    order: 3;
+    flex: none;
+    height: 190px;
+    min-height: 0;
+  }
+
+  .transport {
+    order: 4;
+  }
+
+  .inspector {
+    order: 5;
+    width: auto;
+  }
+
+  /* 마우스 전용 힌트는 숨긴다 */
+  .hint {
+    display: none;
+  }
+
+  .transport {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .btn-play {
+    min-width: 0;
+  }
+
+  .toolbar {
+    gap: 6px 10px;
+    padding: 8px;
+  }
+
+  .file-name {
+    max-width: 90px;
+  }
+
+  .gain-label input[type='range'] {
+    width: 80px;
+  }
+
+  .dialog {
+    min-width: 0;
+    width: calc(100vw - 32px);
+  }
+
+  .shortcuts-grid {
+    min-width: 0;
+  }
+
+  .home-hero {
+    padding: 24px 14px;
+  }
+
+  .landing-header {
+    margin-top: 4vh;
+  }
+
+  .dropzone {
+    padding: 36px 16px;
+  }
+
+  .project-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
 }
